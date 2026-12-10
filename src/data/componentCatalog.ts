@@ -1,0 +1,387 @@
+import {
+  BB_400_WIDTH,
+  BB_830_WIDTH,
+  BB_HEIGHT,
+} from "@/lib/breadboardMath";
+import type {
+  ComponentCategory,
+  ComponentDefinition,
+  ComponentType,
+} from "@/types/circuit";
+
+export interface CatalogCategoryMeta {
+  id: ComponentCategory;
+  label: string;
+  subtitle: string;
+}
+
+export const CATALOG_CATEGORIES: CatalogCategoryMeta[] = [
+  { id: "breadboard", label: "Papan Rangkai", subtitle: "Breadboard" },
+  { id: "power", label: "Sumber Daya", subtitle: "Baterai & DC" },
+  { id: "passive", label: "Komponen Pasif", subtitle: "Resistor & Pot" },
+  { id: "io", label: "Input & Output", subtitle: "Saklar, LED, Buzzer" },
+  {
+    id: "active-ic",
+    label: "Aktif & IC Logika",
+    subtitle: "Dioda, NPN, 74LS",
+  },
+  { id: "instrument", label: "Alat Ukur", subtitle: "Probe Avometer" },
+];
+
+export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
+  "breadboard-400": {
+    type: "breadboard-400",
+    name: "Breadboard 400-Pin",
+    shortName: "BB 400",
+    category: "breadboard",
+    chapter: "Dasar",
+    description:
+      "Papan projek mini 30 kolom dengan 4 rel daya untuk rangkaian dasar.",
+    width: BB_400_WIDTH,
+    height: BB_HEIGHT,
+    pins: [],
+    defaultProps: {},
+  },
+  "breadboard-830": {
+    type: "breadboard-830",
+    name: "Breadboard 830-Pin",
+    shortName: "BB 830",
+    category: "breadboard",
+    chapter: "Bab 1",
+    description:
+      "Papan projek standar 63 kolom. Mendukung simulasi celah rel daya kolom 30.",
+    width: BB_830_WIDTH,
+    height: BB_HEIGHT,
+    pins: [],
+    defaultProps: {
+      splitPowerRail: false,
+    },
+  },
+  "battery-9v": {
+    type: "battery-9v",
+    name: "Baterai 9V",
+    shortName: "Bat 9V",
+    category: "power",
+    chapter: "Bab 1",
+    description: "Baterai kotak DC 9 Volt untuk eksperimen rangkaian dasar.",
+    width: 80,
+    height: 112,
+    pins: [
+      { id: "pos", label: "+", description: "Kutub Positif (+9V)", x: 16, y: 16, role: "power" },
+      { id: "neg", label: "-", description: "Kutub Negatif (0V)", x: 64, y: 16, role: "ground" },
+    ],
+    defaultProps: {
+      voltage: 9,
+      enabled: true,
+    },
+  },
+  "battery-aa": {
+    type: "battery-aa",
+    name: "Baterai AA 1.5V",
+    shortName: "AA 1.5V",
+    category: "power",
+    chapter: "Bab 1",
+    description: "Sel baterai AA standar 1.5V DC.",
+    width: 96,
+    height: 64,
+    pins: [
+      { id: "neg", label: "-", description: "Kutub Negatif (-)", x: 16, y: 32, role: "ground" },
+      { id: "pos", label: "+", description: "Kutub Positif (+1.5V)", x: 80, y: 32, role: "power" },
+    ],
+    defaultProps: {
+      voltage: 1.5,
+      enabled: true,
+    },
+  },
+  "dc-supply": {
+    type: "dc-supply",
+    name: "DC Supply 5V",
+    shortName: "DC Supply",
+    category: "power",
+    chapter: "Bab 1",
+    description:
+      "Catu daya DC teregulasi yang dapat diatur dari 3.3V hingga 12V.",
+    width: 112,
+    height: 96,
+    pins: [
+      { id: "pos", label: "+V", description: "Output Positif (+V)", x: 32, y: 80, role: "power" },
+      { id: "neg", label: "GND", description: "Ground (0V)", x: 80, y: 80, role: "ground" },
+    ],
+    defaultProps: {
+      voltage: 5,
+      enabled: true,
+    },
+  },
+  resistor: {
+    type: "resistor",
+    name: "Resistor",
+    shortName: "Resistor",
+    category: "passive",
+    chapter: "Bab 1",
+    description:
+      "Penghambat arus listrik dengan kode gelang warna otomatis.",
+    width: 96,
+    height: 32,
+    pins: [
+      { id: "p1", label: "1", description: "Kaki 1", x: 16, y: 16, role: "passive" },
+      { id: "p2", label: "2", description: "Kaki 2", x: 80, y: 16, role: "passive" },
+    ],
+    defaultProps: {
+      resistance: 220,
+    },
+  },
+  potentiometer: {
+    type: "potentiometer",
+    name: "Potensiometer",
+    shortName: "Potensio",
+    category: "passive",
+    chapter: "Bab 1",
+    description:
+      "Resistor variabel 3 kaki untuk membagi tegangan atau mengatur arus.",
+    width: 64,
+    height: 64,
+    pins: [
+      { id: "p1", label: "1", description: "Terminal 1", x: 16, y: 48, role: "passive" },
+      { id: "wiper", label: "W", description: "Wiper (Tengah)", x: 32, y: 48, role: "passive" },
+      { id: "p3", label: "3", description: "Terminal 3", x: 48, y: 48, role: "passive" },
+    ],
+    defaultProps: {
+      resistance: 10_000,
+      wiper: 0.5,
+    },
+  },
+  "push-button": {
+    type: "push-button",
+    name: "Push Button 4-Kaki",
+    shortName: "Tombol",
+    category: "io",
+    chapter: "Bab 1",
+    description:
+      "Tombol tekan 4 kaki. Tahan klik untuk menekan, atau Shift+Klik untuk mengunci.",
+    width: 64,
+    height: 80,
+    pins: [
+      { id: "1a", label: "1A", description: "Sisi 1 Atas", x: 16, y: 16, role: "passive" },
+      { id: "2a", label: "2A", description: "Sisi 2 Atas", x: 48, y: 16, role: "passive" },
+      { id: "1b", label: "1B", description: "Sisi 1 Bawah (terhubung 1A)", x: 16, y: 64, role: "passive" },
+      { id: "2b", label: "2B", description: "Sisi 2 Bawah (terhubung 2A)", x: 48, y: 64, role: "passive" },
+    ],
+    defaultProps: {
+      isClosed: false,
+      isPressed: false,
+    },
+  },
+  "slide-switch": {
+    type: "slide-switch",
+    name: "Saklar Geser (SPST)",
+    shortName: "Saklar",
+    category: "io",
+    chapter: "Bab 1",
+    description: "Saklar geser ON/OFF 2 terminal untuk memutus-sambung arus.",
+    width: 64,
+    height: 48,
+    pins: [
+      { id: "p1", label: "IN", description: "Terminal Masuk", x: 16, y: 32, role: "passive" },
+      { id: "p2", label: "OUT", description: "Terminal Keluar", x: 48, y: 32, role: "passive" },
+    ],
+    defaultProps: {
+      isClosed: true,
+    },
+  },
+  led: {
+    type: "led",
+    name: "LED 5mm",
+    shortName: "LED 5mm",
+    category: "io",
+    chapter: "Bab 1",
+    description:
+      "Dioda pemancar cahaya (Merah/Kuning/Hijau). Gosong jika arus > 25 mA.",
+    width: 48,
+    height: 64,
+    pins: [
+      { id: "a", label: "A (+)", description: "Anoda (+ / Kaki Panjang)", x: 16, y: 48, role: "passive" },
+      { id: "k", label: "K (-)", description: "Katoda (- / Sisi Datar)", x: 32, y: 48, role: "passive" },
+    ],
+    defaultProps: {
+      ledColor: "merah",
+    },
+  },
+  buzzer: {
+    type: "buzzer",
+    name: "Buzzer Aktif",
+    shortName: "Buzzer",
+    category: "io",
+    chapter: "Bab 1",
+    description: "Penghasil bunyi indikator DC aktif saat tegangan >= 2.5V.",
+    width: 64,
+    height: 64,
+    pins: [
+      { id: "pos", label: "+", description: "Terminal Positif (+)", x: 16, y: 48, role: "passive" },
+      { id: "neg", label: "-", description: "Terminal Negatif (-)", x: 48, y: 48, role: "passive" },
+    ],
+    defaultProps: {},
+  },
+  "diode-1n4007": {
+    type: "diode-1n4007",
+    name: "Dioda 1N4007",
+    shortName: "1N4007",
+    category: "active-ic",
+    chapter: "Bab 2",
+    description:
+      "Dioda penyearah silikon (Vf ~ 0.7V). Mengalirkan arus satu arah A → K.",
+    width: 96,
+    height: 32,
+    pins: [
+      { id: "a", label: "A", description: "Anoda (+)", x: 16, y: 16, role: "passive" },
+      { id: "k", label: "K", description: "Katoda (Garis Perak -)", x: 80, y: 16, role: "passive" },
+    ],
+    defaultProps: {},
+  },
+  "transistor-2n2222": {
+    type: "transistor-2n2222",
+    name: "Transistor NPN 2N2222",
+    shortName: "2N2222",
+    category: "active-ic",
+    chapter: "Bab 2",
+    description:
+      "Transistor saklar NPN (E-B-C). Arus kecil di Basis mengendalikan Kolektor-Emitor.",
+    width: 64,
+    height: 64,
+    pins: [
+      { id: "e", label: "E", description: "Emitter", x: 16, y: 48, role: "passive" },
+      { id: "b", label: "B", description: "Base (Basis)", x: 32, y: 48, role: "input" },
+      { id: "c", label: "C", description: "Collector", x: 48, y: 48, role: "passive" },
+    ],
+    defaultProps: {},
+  },
+  "ic-74ls08": {
+    type: "ic-74ls08",
+    name: "IC 74LS08 (AND)",
+    shortName: "74LS08",
+    category: "active-ic",
+    chapter: "Bab 2",
+    description:
+      "Quad 2-Input AND Gate TTL. Output HIGH hanya jika kedua input HIGH.",
+    width: 128,
+    height: 80,
+    pins: [
+      { id: "p1", label: "1A", description: "Pin 1: Input 1A", x: 16, y: 64, role: "input" },
+      { id: "p2", label: "1B", description: "Pin 2: Input 1B", x: 32, y: 64, role: "input" },
+      { id: "p3", label: "1Y", description: "Pin 3: Output 1Y (1A·1B)", x: 48, y: 64, role: "output" },
+      { id: "p4", label: "2A", description: "Pin 4: Input 2A", x: 64, y: 64, role: "input" },
+      { id: "p5", label: "2B", description: "Pin 5: Input 2B", x: 80, y: 64, role: "input" },
+      { id: "p6", label: "2Y", description: "Pin 6: Output 2Y (2A·2B)", x: 96, y: 64, role: "output" },
+      { id: "p7", label: "GND", description: "Pin 7: Ground (0V)", x: 112, y: 64, role: "ground" },
+      { id: "p8", label: "3Y", description: "Pin 8: Output 3Y (3A·3B)", x: 112, y: 16, role: "output" },
+      { id: "p9", label: "3A", description: "Pin 9: Input 3A", x: 96, y: 16, role: "input" },
+      { id: "p10", label: "3B", description: "Pin 10: Input 3B", x: 80, y: 16, role: "input" },
+      { id: "p11", label: "4Y", description: "Pin 11: Output 4Y (4A·4B)", x: 64, y: 16, role: "output" },
+      { id: "p12", label: "4A", description: "Pin 12: Input 4A", x: 48, y: 16, role: "input" },
+      { id: "p13", label: "4B", description: "Pin 13: Input 4B", x: 32, y: 16, role: "input" },
+      { id: "p14", label: "VCC", description: "Pin 14: +5V VCC", x: 16, y: 16, role: "power" },
+    ],
+    defaultProps: {},
+  },
+  "ic-74ls32": {
+    type: "ic-74ls32",
+    name: "IC 74LS32 (OR)",
+    shortName: "74LS32",
+    category: "active-ic",
+    chapter: "Bab 2",
+    description:
+      "Quad 2-Input OR Gate TTL. Output HIGH jika minimal satu input HIGH.",
+    width: 128,
+    height: 80,
+    pins: [
+      { id: "p1", label: "1A", description: "Pin 1: Input 1A", x: 16, y: 64, role: "input" },
+      { id: "p2", label: "1B", description: "Pin 2: Input 1B", x: 32, y: 64, role: "input" },
+      { id: "p3", label: "1Y", description: "Pin 3: Output 1Y (1A+1B)", x: 48, y: 64, role: "output" },
+      { id: "p4", label: "2A", description: "Pin 4: Input 2A", x: 64, y: 64, role: "input" },
+      { id: "p5", label: "2B", description: "Pin 5: Input 2B", x: 80, y: 64, role: "input" },
+      { id: "p6", label: "2Y", description: "Pin 6: Output 2Y (2A+2B)", x: 96, y: 64, role: "output" },
+      { id: "p7", label: "GND", description: "Pin 7: Ground (0V)", x: 112, y: 64, role: "ground" },
+      { id: "p8", label: "3Y", description: "Pin 8: Output 3Y (3A+3B)", x: 112, y: 16, role: "output" },
+      { id: "p9", label: "3A", description: "Pin 9: Input 3A", x: 96, y: 16, role: "input" },
+      { id: "p10", label: "3B", description: "Pin 10: Input 3B", x: 80, y: 16, role: "input" },
+      { id: "p11", label: "4Y", description: "Pin 11: Output 4Y (4A+4B)", x: 64, y: 16, role: "output" },
+      { id: "p12", label: "4A", description: "Pin 12: Input 4A", x: 48, y: 16, role: "input" },
+      { id: "p13", label: "4B", description: "Pin 13: Input 4B", x: 32, y: 16, role: "input" },
+      { id: "p14", label: "VCC", description: "Pin 14: +5V VCC", x: 16, y: 16, role: "power" },
+    ],
+    defaultProps: {},
+  },
+  "ic-74ls04": {
+    type: "ic-74ls04",
+    name: "IC 74LS04 (NOT)",
+    shortName: "74LS04",
+    category: "active-ic",
+    chapter: "Bab 2",
+    description:
+      "Hex Inverter (NOT Gate) TTL. Membalikkan logika input (0 → 1, 1 → 0).",
+    width: 128,
+    height: 80,
+    pins: [
+      { id: "p1", label: "1A", description: "Pin 1: Input 1A", x: 16, y: 64, role: "input" },
+      { id: "p2", label: "1Y", description: "Pin 2: Output 1Y (NOT 1A)", x: 32, y: 64, role: "output" },
+      { id: "p3", label: "2A", description: "Pin 3: Input 2A", x: 48, y: 64, role: "input" },
+      { id: "p4", label: "2Y", description: "Pin 4: Output 2Y (NOT 2A)", x: 64, y: 64, role: "output" },
+      { id: "p5", label: "3A", description: "Pin 5: Input 3A", x: 80, y: 64, role: "input" },
+      { id: "p6", label: "3Y", description: "Pin 6: Output 3Y (NOT 3A)", x: 96, y: 64, role: "output" },
+      { id: "p7", label: "GND", description: "Pin 7: Ground (0V)", x: 112, y: 64, role: "ground" },
+      { id: "p8", label: "4Y", description: "Pin 8: Output 4Y (NOT 4A)", x: 112, y: 16, role: "output" },
+      { id: "p9", label: "4A", description: "Pin 9: Input 4A", x: 96, y: 16, role: "input" },
+      { id: "p10", label: "5Y", description: "Pin 10: Output 5Y (NOT 5A)", x: 80, y: 16, role: "output" },
+      { id: "p11", label: "5A", description: "Pin 11: Input 5A", x: 64, y: 16, role: "input" },
+      { id: "p12", label: "6Y", description: "Pin 12: Output 6Y (NOT 6A)", x: 48, y: 16, role: "output" },
+      { id: "p13", label: "6A", description: "Pin 13: Input 6A", x: 32, y: 16, role: "input" },
+      { id: "p14", label: "VCC", description: "Pin 14: +5V VCC", x: 16, y: 16, role: "power" },
+    ],
+    defaultProps: {},
+  },
+  "ic-74ls86": {
+    type: "ic-74ls86",
+    name: "IC 74LS86 (XOR)",
+    shortName: "74LS86",
+    category: "active-ic",
+    chapter: "Bab 2",
+    description:
+      "Quad 2-Input XOR Gate TTL. Output HIGH hanya jika kedua input berbeda.",
+    width: 128,
+    height: 80,
+    pins: [
+      { id: "p1", label: "1A", description: "Pin 1: Input 1A", x: 16, y: 64, role: "input" },
+      { id: "p2", label: "1B", description: "Pin 2: Input 1B", x: 32, y: 64, role: "input" },
+      { id: "p3", label: "1Y", description: "Pin 3: Output 1Y (1A⊕1B)", x: 48, y: 64, role: "output" },
+      { id: "p4", label: "2A", description: "Pin 4: Input 2A", x: 64, y: 64, role: "input" },
+      { id: "p5", label: "2B", description: "Pin 5: Input 2B", x: 80, y: 64, role: "input" },
+      { id: "p6", label: "2Y", description: "Pin 6: Output 2Y (2A⊕2B)", x: 96, y: 64, role: "output" },
+      { id: "p7", label: "GND", description: "Pin 7: Ground (0V)", x: 112, y: 64, role: "ground" },
+      { id: "p8", label: "3Y", description: "Pin 8: Output 3Y (3A⊕3B)", x: 112, y: 16, role: "output" },
+      { id: "p9", label: "3A", description: "Pin 9: Input 3A", x: 96, y: 16, role: "input" },
+      { id: "p10", label: "3B", description: "Pin 10: Input 3B", x: 80, y: 16, role: "input" },
+      { id: "p11", label: "4Y", description: "Pin 11: Output 4Y (4A⊕4B)", x: 64, y: 16, role: "output" },
+      { id: "p12", label: "4A", description: "Pin 12: Input 4A", x: 48, y: 16, role: "input" },
+      { id: "p13", label: "4B", description: "Pin 13: Input 4B", x: 32, y: 16, role: "input" },
+      { id: "p14", label: "VCC", description: "Pin 14: +5V VCC", x: 16, y: 16, role: "power" },
+    ],
+    defaultProps: {},
+  },
+  "avo-probe": {
+    type: "avo-probe",
+    name: "Multimeter Digital (AVO)",
+    shortName: "AVOMETER",
+    category: "instrument",
+    chapter: "Bab 1",
+    description:
+      "Multimeter digital V DC / mA DC / Ω. Klik dial putar untuk ganti mode, lalu seret probe Merah (+) & Hitam (COM) ke rangkaian.",
+    width: 112,
+    height: 160,
+    pins: [
+      { id: "red", label: "+ (Merah)", description: "Probe Positif / V·Ω·mA", x: 84, y: 138, role: "probe" },
+      { id: "black", label: "COM (Hitam)", description: "Probe Negatif / Common", x: 64, y: 138, role: "probe" },
+    ],
+    defaultProps: {},
+  },
+};
+
+export const CATALOG_LIST: ComponentDefinition[] = Object.values(COMPONENT_CATALOG);
