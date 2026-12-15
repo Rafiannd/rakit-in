@@ -48,10 +48,6 @@ export function FreeLabBar({ embedded = false }: { embedded?: boolean }) {
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="shrink-0 rounded-lg border-b-2 border-b-[#81C995] bg-[#E6F4EA] px-2 py-0.5 font-mono text-[10px] font-bold text-[#137333] uppercase dark:border-b-[#0D2618] dark:bg-[#133622] dark:text-[#81C995]">
-            LAB BEBAS
-          </span>
-
           {editing ? (
             <input
               type="text"
@@ -85,8 +81,8 @@ export function FreeLabBar({ embedded = false }: { embedded?: boolean }) {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
-          <span className="hidden sm:inline-flex items-center rounded-full border border-[#DADCE0] bg-white px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#5F6368] dark:border-[#3C4043] dark:bg-[#282A2C] dark:text-[#9AA0A6]">
-            {project.components.length} komp · {project.wires.length} kbl
+          <span className="hidden sm:inline-flex h-7 items-center rounded-xl border border-[#DADCE0] bg-white px-2.5 font-mono text-[11px] font-semibold text-[#5F6368] dark:border-[#3C4043] dark:bg-[#282A2C] dark:text-[#9AA0A6]">
+            {project.components.length} Komponen · {project.wires.length} Kabel
           </span>
 
           <motion.button
@@ -97,12 +93,11 @@ export function FreeLabBar({ embedded = false }: { embedded?: boolean }) {
             onClick={() => {
               window.dispatchEvent(new CustomEvent("rakitin:open-truth-table"));
             }}
-            className="g-btn inline-flex h-7 items-center gap-1.5 rounded-xl border border-[#AECBFA] bg-[#E8F0FE] px-2.5 font-mono text-[10px] font-bold text-[#174EA6] hover:bg-[#D2E3FC] dark:border-[#8AB4F8]/40 dark:bg-[#1F334D] dark:text-[#8AB4F8] dark:hover:bg-[#264063]"
-            title="Buat Tabel Kebenaran Otomatis (IC 74LS & Rangkaian Logika)"
+            className="g-btn inline-flex h-7 w-7 items-center justify-center rounded-xl border border-[#DADCE0] bg-white text-[#5F6368] hover:border-[#AECBFA] hover:text-[#174EA6] dark:border-[#3C4043] dark:bg-[#282A2C] dark:text-[#9AA0A6] dark:hover:text-[#8AB4F8]"
+            title="Tabel Kebenaran Otomatis (IC 74LS & Rangkaian Logika)"
             aria-label="Generator Tabel Kebenaran"
           >
             <Table2 className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline">Tabel Kebenaran</span>
           </motion.button>
 
           <motion.button

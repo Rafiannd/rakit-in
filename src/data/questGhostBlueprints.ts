@@ -1,5 +1,9 @@
 import { COMPONENT_CATALOG } from "@/data/componentCatalog";
 import {
+  computeSafeLedResistance,
+  getActiveSupplyVoltage,
+} from "@/engine/valueGuidance";
+import {
   getHoleWorldCoords,
   getPinWorldCoords,
   getRotatedDimensions,
@@ -7,6 +11,8 @@ import {
   isBreadboardType,
   snapWorldToBreadboardHole,
 } from "@/lib/breadboardMath";
+import { getComponentBreadboardPinMatches } from "@/lib/breadboardSeating";
+import { formatOhms } from "@/lib/resistorColors";
 import type {
   ComponentType,
   PlacedComponent,
@@ -1294,28 +1300,123 @@ export function resolveQuestBlueprintGhosts(
   const dx = primaryBb ? primaryBb.x - CANONICAL_BB_X : 0;
   const dy = primaryBb ? primaryBb.y - CANONICAL_BB_Y : 0;
 
+  const supplyVoltage = getActiveSupplyVoltage(components);
+  const firstLed = components.find((c) => c.type === "led");
+  const safeLedR = computeSafeLedResistance(
+    supplyVoltage,
+    firstLed?.props.ledColor
+  );
+  const safeLedRText = formatOhms(safeLedR);
+
+  // Special handling for Quest 1.3 (debug resistor value): guide value adjustment on existing resistor
+  if (questId === "q1-3-debug-led") {
+    const res = components.find((c) => c.type === "resistor");
+    if (!res || (res.props.resistance ?? 0) >= safeLedR) return [];
+    const rDef = COMPONENT_CATALOG.resistor;
+    const rDim = getRotatedDimensions(rDef, res.rotation);
+    const rName = res.label || "R1";
+    const pins: PlacementGhostPin[] = rDef.pins.map((pin) => {
+      const wc = getPinWorldCoords(res, rDef, pin);
+      const snap = snapWorldToBreadboardHole(wc.x, wc.y, breadboards, 8);
+      return {
+        pinId: pin.id,
+        label: pin.label,
+        worldX: snap ? snap.worldX : wc.x,
+        worldY: snap ? snap.worldY : wc.y,
+        holeId: snap?.hole.holeId,
+      };
+    });
+    return [
+      {
+        componentId: res.id,
+        componentType: "resistor",
+        componentName: rName,
+        x: res.x,
+        y: res.y,
+        width: rDim.width,
+        height: rDim.height,
+        rotation: res.rotation,
+        fromCenterX: res.x + rDim.width / 2,
+        fromCenterY: res.y + rDim.height / 2,
+        pins,
+        hintLabel: `Ubah ${rName} → ${safeLedRText} (${supplyVoltage}V)`,
+        mode: "rotate",
+      },
+    ];
+  }
+
+  // Track required slots vs user components per type so we NEVER suggest duplicate/extra components
+  const requiredCountByType = new Map<ComponentType, number>();
+  for (const item of items) {
+    requiredCountByType.set(
+      item.type,
+      (requiredCountByType.get(item.type) ?? 0) + 1
+    );
+  }
+  const existingCountByType = new Map<ComponentType, number>();
+  for (const c of components) {
+    existingCountByType.set(c.type, (existingCountByType.get(c.type) ?? 0) + 1);
+  }
+
+  const usedUserIds = new Set<string>();
+  const matchedSlotIndices = new Set<number>();
+
+  // Pass 1: match components already aligned on their canonical blueprint spot
+  items.forEach((item, idx) => {
+    const worldX = item.x + dx;
+    const worldY = item.y + dy;
+    const aligned = components.find(
+      (c) =>
+        !usedUserIds.has(c.id) &&
+        c.type === item.type &&
+        Math.abs(c.x - worldX) <= 14 &&
+        Math.abs(c.y - worldY) <= 14 &&
+        c.rotation === item.rotation
+    );
+    if (aligned) {
+      usedUserIds.add(aligned.id);
+      matchedSlotIndices.add(idx);
+    }
+  });
+
+  // Pass 2: match already-seated breadboard components of same type to remaining slots
+  // so user-placed resistors/LEDs anywhere valid never spawn "add another resistor" ghosts!
+  items.forEach((item, idx) => {
+    if (matchedSlotIndices.has(idx)) return;
+    const seatedMatch = components.find((c) => {
+      if (usedUserIds.has(c.id) || c.type !== item.type) return false;
+      if (breadboards.length === 0) return true;
+      return getComponentBreadboardPinMatches(c, breadboards, 10).length > 0;
+    });
+    if (seatedMatch) {
+      usedUserIds.add(seatedMatch.id);
+      matchedSlotIndices.add(idx);
+    }
+  });
+
   const targets: PlacementGhostTarget[] = [];
 
   items.forEach((item, idx) => {
+    if (matchedSlotIndices.has(idx)) return;
+
+    // Never prompt to add another component of this type if user already has >= blueprint quota on canvas
+    const existingCount = existingCountByType.get(item.type) ?? 0;
+    const requiredCount = requiredCountByType.get(item.type) ?? 0;
+    if (existingCount >= requiredCount) {
+      const candidate = components.find(
+        (c) => !usedUserIds.has(c.id) && c.type === item.type
+      );
+      if (!candidate) return;
+      // Only allow moving an unseated/misplaced existing component, never adding new
+      usedUserIds.add(candidate.id);
+    }
+
     const def = COMPONENT_CATALOG[item.type];
     if (!def) return;
 
     const worldX = item.x + dx;
     const worldY = item.y + dy;
     const dim = getRotatedDimensions(def, item.rotation);
-
-    // Hide blueprint shadow if a matching component is already seated right on that target
-    // (unless it's Quest 1.3 debug resistor which has a property fix hint)
-    const alreadyAligned =
-      questId !== "q1-3-debug-led" &&
-      components.some(
-        (c) =>
-          c.type === item.type &&
-          Math.abs(c.x - worldX) <= 12 &&
-          Math.abs(c.y - worldY) <= 12 &&
-          c.rotation === item.rotation
-      );
-    if (alreadyAligned) return;
 
     const ghostComp: PlacedComponent = {
       id: `bp-${questId}-${idx}`,
@@ -1339,9 +1440,21 @@ export function resolveQuestBlueprintGhosts(
       };
     });
 
-    // If user already placed a misplaced component of the same type elsewhere, draw a guide line from it
-    const userComp = components.find((c) => c.type === item.type);
+    const userComp = components.find(
+      (c) => !usedUserIds.has(c.id) && c.type === item.type
+    );
+    if (userComp) {
+      usedUserIds.add(userComp.id);
+    }
     const userDim = userComp ? getRotatedDimensions(def, userComp.rotation) : dim;
+
+    let dynamicHint = item.hintText;
+    if (
+      item.type === "resistor" &&
+      (item.label.includes("220") || item.label.includes("R LED") || item.label.includes("R RGB"))
+    ) {
+      dynamicHint = `Taruh Resistor ${safeLedRText} (${supplyVoltage}V)`;
+    }
 
     targets.push({
       componentId: `bp-${questId}-${idx}`,
@@ -1355,8 +1468,8 @@ export function resolveQuestBlueprintGhosts(
       fromCenterX: userComp ? userComp.x + userDim.width / 2 : worldX + dim.width / 2,
       fromCenterY: userComp ? userComp.y + userDim.height / 2 : worldY + dim.height / 2,
       pins,
-      hintLabel: item.hintText,
-      mode: userComp ? "move" : "move",
+      hintLabel: dynamicHint,
+      mode: "move",
     });
   });
 

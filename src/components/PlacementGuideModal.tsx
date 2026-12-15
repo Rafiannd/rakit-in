@@ -9,6 +9,7 @@ import {
   Compass,
   MapPin,
   ShieldAlert,
+  Wand2,
   Wrench,
   X,
 } from "lucide-react";
@@ -24,7 +25,7 @@ import {
 } from "@/lib/motion";
 import { useCircuitStore } from "@/store/useCircuitStore";
 import { useQuestStore } from "@/store/useQuestStore";
-import type { PlacementDiagramKind } from "@/types/quest";
+import type { PlacementAutoFixUpdate, PlacementDiagramKind } from "@/types/quest";
 
 function PlacementComparisonDiagram({ kind }: { kind: PlacementDiagramKind }) {
   if (kind === "ic-trench") {
@@ -190,9 +191,29 @@ export function PlacementGuideModal() {
     (s) => s.setGhostOverlayVisible
   );
   const setRightDrawerOpen = useCircuitStore((s) => s.setRightDrawerOpen);
+  const updateComponentProps = useCircuitStore((s) => s.updateComponentProps);
+  const pushHistoryCheckpoint = useCircuitStore(
+    (s) => s.pushHistoryCheckpoint
+  );
 
   const primary = activeMistakes[0];
   const isOpen = placementGuideUnlocked && placementGuideOpen;
+  const allAutoFixUpdates = activeMistakes.flatMap(
+    (m) => m.autoFix?.updates ?? []
+  );
+  const hasOnlyValueFixes =
+    activeMistakes.length > 0 &&
+    activeMistakes.every((m) => Boolean(m.autoFix) && m.ghostTarget?.mode === "rotate");
+
+  const applyAutoFixUpdates = (updates: PlacementAutoFixUpdate[]) => {
+    if (updates.length === 0) return;
+    pushHistoryCheckpoint();
+    for (const u of updates) {
+      updateComponentProps(u.componentId, u.propsPatch, true);
+    }
+    setGhostOverlayVisible(true);
+    closePlacementGuide();
+  };
 
   return (
     <AnimatePresence>
@@ -265,7 +286,9 @@ export function PlacementGuideModal() {
               <div className="flex items-center gap-2.5 rounded-2xl border border-[#81C995] bg-[#E6F4EA] px-4 py-2.5 text-xs font-medium text-[#137333] dark:border-[#34A853]/40 dark:bg-[#133622] dark:text-[#C4EED0]">
                 <MapPin className="h-4 w-4 shrink-0 text-[#1E8E3E] dark:text-[#81C995]" />
                 <span>
-                  Seret komponen dan kabel tepat ke atas bayangan hijau di breadboard.
+                  {hasOnlyValueFixes
+                    ? "Nilai komponen atau tegangan suplai perlu disesuaikan. Klik Sesuaikan Otomatis atau ubah nilainya di panel properti."
+                    : "Seret komponen dan kabel tepat ke atas bayangan hijau di breadboard."}
                 </span>
               </div>
 
@@ -315,6 +338,22 @@ export function PlacementGuideModal() {
                         </div>
                       </div>
                     )}
+
+                    {mistake.autoFix && (
+                      <div className="mt-2.5 flex justify-end">
+                        <motion.button
+                          type="button"
+                          whileHover={TACTILE_HOVER}
+                          whileTap={TACTILE_TAP}
+                          transition={SNAPPY_SPRING}
+                          onClick={() => applyAutoFixUpdates(mistake.autoFix!.updates)}
+                          className="g-btn inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-3.5 py-1.5 font-mono text-[11px] font-bold text-white shadow-xs hover:bg-[#1557B0] dark:bg-[#8AB4F8] dark:text-[#131314] dark:hover:bg-[#AECBFA]"
+                        >
+                          <Wand2 className="h-3.5 w-3.5" />
+                          <span>Sesuaikan Otomatis ({mistake.autoFix.label})</span>
+                        </motion.button>
+                      </div>
+                    )}
                   </motion.div>
                 ))}
               </div>
@@ -325,6 +364,19 @@ export function PlacementGuideModal() {
         {/* Footer */}
         <div className="mt-4 border-t border-[#DADCE0] pt-3 dark:border-[#3C4043]">
           <div className="flex flex-col gap-2 sm:flex-row">
+            {allAutoFixUpdates.length > 0 && (
+              <motion.button
+                type="button"
+                whileHover={TACTILE_HOVER}
+                whileTap={TACTILE_TAP}
+                transition={SNAPPY_SPRING}
+                onClick={() => applyAutoFixUpdates(allAutoFixUpdates)}
+                className="g-btn inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-full bg-[#1A73E8] px-4 font-mono text-xs font-bold text-white uppercase hover:bg-[#1557B0] dark:bg-[#8AB4F8] dark:text-[#131314]"
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                <span>SESUAIKAN NILAI OTOMATIS</span>
+              </motion.button>
+            )}
             <motion.button
               type="button"
               whileHover={TACTILE_HOVER}

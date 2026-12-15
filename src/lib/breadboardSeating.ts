@@ -1,7 +1,11 @@
 import { COMPONENT_CATALOG } from "@/data/componentCatalog";
 import {
   BB_400_WIDTH,
+  BB_LEFT_OFFSET,
+  GRID_PITCH,
+  ROW_INDEX_TO_KEY,
   getBreadboardCols,
+  getHoleLocalCoords,
   getHoleNetKey,
   getHoleWorldCoords,
   getPinWorldCoords,
@@ -35,14 +39,26 @@ export function isBreadboardMountableType(type: ComponentType): boolean {
 }
 
 /**
- * Returns all breadboard holes matched by a mountable component's pins (within tolerance).
+ * Components that can magnetically snap their pins onto breadboard terminal holes.
+ * Includes mountable parts plus Arduino Uno R3 and ESP32 DevKit V1 (which can also live off-board).
+ */
+export function isBreadboardSnappableType(type: ComponentType): boolean {
+  return (
+    isBreadboardMountableType(type) ||
+    type === "arduino-uno" ||
+    type === "esp32-devkit"
+  );
+}
+
+/**
+ * Returns all breadboard holes matched by a snappable component's pins (within tolerance).
  */
 export function getComponentBreadboardPinMatches(
   component: PlacedComponent,
   breadboards: PlacedComponent[],
   maxRadius = 10
 ): PinHoleMatch[] {
-  if (!isBreadboardMountableType(component.type) || breadboards.length === 0) {
+  if (!isBreadboardSnappableType(component.type) || breadboards.length === 0) {
     return [];
   }
   const def = COMPONENT_CATALOG[component.type];
@@ -63,6 +79,94 @@ export function getComponentBreadboardPinMatches(
     }
   }
   return matches;
+}
+
+/**
+ * Magnetically snaps Arduino Uno R3 or ESP32 DevKit V1 onto breadboard terminal holes
+ * when dragged close to the breadboard, returning exact aligned coordinates + matched holes.
+ * Returns null when dragged away from the breadboard so the MCU can still move freely off-board.
+ */
+export function snapComponentToBreadboardIfNear(
+  component: PlacedComponent,
+  rawX: number,
+  rawY: number,
+  breadboards: PlacedComponent[],
+  maxCaptureDist = 28
+): { x: number; y: number; matches: PinHoleMatch[] } | null {
+  if (
+    (component.type !== "arduino-uno" && component.type !== "esp32-devkit") ||
+    breadboards.length === 0
+  ) {
+    return null;
+  }
+  const def = COMPONENT_CATALOG[component.type];
+  if (!def || def.pins.length === 0) return null;
+
+  const pin0 = def.pins[0];
+  const originComp: PlacedComponent = { ...component, x: 0, y: 0 };
+  const pin0Offset = getPinWorldCoords(originComp, def, pin0);
+  const approxPin0X = rawX + pin0Offset.x;
+  const approxPin0Y = rawY + pin0Offset.y;
+
+  let best: { x: number; y: number; dist: number; matches: PinHoleMatch[] } | null =
+    null;
+
+  for (const bb of breadboards) {
+    const cols = getBreadboardCols(bb.type);
+    const approxCol =
+      Math.round((approxPin0X - (bb.x + BB_LEFT_OFFSET)) / GRID_PITCH) + 1;
+    const approxRowIdx = Math.round((approxPin0Y - bb.y) / GRID_PITCH);
+
+    for (let rDelta = -2; rDelta <= 2; rDelta++) {
+      const rIdx = approxRowIdx + rDelta;
+      const rowKey = ROW_INDEX_TO_KEY[rIdx];
+      if (!rowKey || isPowerRailRow(rowKey)) continue;
+
+      for (let cDelta = -2; cDelta <= 2; cDelta++) {
+        const col = approxCol + cDelta;
+        if (col < 1 || col > cols) continue;
+
+        const holeLocal = getHoleLocalCoords(rowKey, col);
+        const candX = bb.x + holeLocal.x - pin0Offset.x;
+        const candY = bb.y + holeLocal.y - pin0Offset.y;
+        const dist = Math.hypot(candX - rawX, candY - rawY);
+
+        if (dist > maxCaptureDist || (best && dist >= best.dist)) continue;
+
+        const candComp: PlacedComponent = { ...component, x: candX, y: candY };
+        const matches: PinHoleMatch[] = [];
+        const usedHoles = new Set<string>();
+        let allValid = true;
+
+        for (const pin of def.pins) {
+          const pos = getPinWorldCoords(candComp, def, pin);
+          const snap = snapWorldToBreadboardHole(pos.x, pos.y, [bb], 2);
+          if (!snap || isPowerRailRow(snap.hole.row)) {
+            allValid = false;
+            break;
+          }
+          if (usedHoles.has(snap.hole.holeId)) {
+            allValid = false;
+            break;
+          }
+          usedHoles.add(snap.hole.holeId);
+          matches.push({
+            pinId: pin.id,
+            breadboardId: bb.id,
+            holeId: snap.hole.holeId,
+            worldX: snap.worldX,
+            worldY: snap.worldY,
+          });
+        }
+
+        if (allValid && matches.length === def.pins.length) {
+          best = { x: candX, y: candY, dist, matches };
+        }
+      }
+    }
+  }
+
+  return best ? { x: best.x, y: best.y, matches: best.matches } : null;
 }
 
 /**
@@ -173,7 +277,97 @@ export function findSmartComponentPlacement(
     };
   }
 
-  // 2. Non-mountable components (power supplies, batteries, multimeter, MCU, servo, motor): dock neatly beside or below breadboard
+  // 2. Try seating microcontrollers onto free breadboard strips straddling the trench first
+  if (def.category === "microcontroller" && breadboards.length > 0) {
+    const bbMap = new Map(breadboards.map((bb) => [bb.id, bb]));
+    const occupiedHoles = new Set<string>();
+    const occupiedStrips = new Set<string>();
+    const markHole = (bb: PlacedComponent, holeId: string) => {
+      occupiedHoles.add(`${bb.id}:${holeId}`);
+      const parsed = parseHoleId(holeId);
+      if (parsed) {
+        const netKey = getHoleNetKey(
+          bb.type,
+          parsed.row,
+          parsed.col,
+          Boolean(bb.props.splitPowerRail)
+        );
+        occupiedStrips.add(`${bb.id}:${netKey}`);
+      }
+    };
+    for (const comp of components) {
+      if (isBreadboardType(comp.type)) continue;
+      for (const m of getComponentBreadboardPinMatches(comp, breadboards, 10)) {
+        const bb = bbMap.get(m.breadboardId);
+        if (bb) markHole(bb, m.holeId);
+      }
+    }
+    for (const w of wires) {
+      for (const end of [w.from, w.to]) {
+        if (end.kind === "hole") {
+          const bb = bbMap.get(end.breadboardId);
+          if (bb) markHole(bb, end.holeId);
+        }
+      }
+    }
+
+    const pin0 = def.pins[0];
+    const mcuRows: BreadboardRowKey[] =
+      type === "esp32-devkit" ? ["d", "c", "e"] : ["b", "c", "a", "d"];
+
+    for (const requireCleanStrips of [true, false]) {
+      for (const bb of breadboards) {
+        const cols = getBreadboardCols(bb.type);
+        for (const row of mcuRows) {
+          for (let col = 1; col <= cols; col++) {
+            const anchorCoord = getHoleWorldCoords(bb, `${row}${col}`);
+            if (!anchorCoord || !pin0) continue;
+            const candX = anchorCoord.x - pin0.x;
+            const candY = anchorCoord.y - pin0.y;
+            if (
+              hasComponentOverlap(candX, candY, def.width, def.height, components, true, 0)
+            ) {
+              continue;
+            }
+            const candComp: PlacedComponent = {
+              id: "cand-mcu",
+              type,
+              x: candX,
+              y: candY,
+              rotation: 0,
+              props: {},
+            };
+            let valid = true;
+            const localHoles = new Set<string>();
+            for (const pin of def.pins) {
+              const wc = getPinWorldCoords(candComp, def, pin);
+              const snap = snapWorldToBreadboardHole(wc.x, wc.y, [bb], 2);
+              if (!snap || isPowerRailRow(snap.hole.row)) {
+                valid = false;
+                break;
+              }
+              const hk = `${bb.id}:${snap.hole.holeId}`;
+              const sk = `${bb.id}:${snap.hole.netKey}`;
+              if (localHoles.has(hk) || occupiedHoles.has(hk)) {
+                valid = false;
+                break;
+              }
+              if (requireCleanStrips && occupiedStrips.has(sk)) {
+                valid = false;
+                break;
+              }
+              localHoles.add(hk);
+            }
+            if (valid) {
+              return { x: candX, y: candY };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Non-mountable components (or fallback when breadboard has no space for MCU): dock neatly beside or below breadboard
   if (!isBreadboardMountableType(type) || breadboards.length === 0) {
     const primaryBb = breadboards[0];
     const primaryBbWidth = primaryBb

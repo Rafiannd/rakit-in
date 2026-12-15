@@ -180,7 +180,12 @@ interface CircuitStoreState {
 
   hydrateFromStorage: () => Promise<void>;
   setProjectName: (name: string) => void;
-  addComponent: (type: ComponentType, x?: number, y?: number) => void;
+  addComponent: (
+    type: ComponentType,
+    x?: number,
+    y?: number,
+    autoSelect?: boolean
+  ) => void;
   moveComponent: (id: string, x: number, y: number, skipHistory?: boolean) => void;
   moveComponentsBatch: (
     updates: { id: string; x: number; y: number }[],
@@ -216,10 +221,16 @@ interface CircuitStoreState {
   setSelectedComponentIds: (ids: string[]) => void;
   selectWire: (id: string | null) => void;
   selectNote: (id: string | null) => void;
-  addNote: (x?: number, y?: number, text?: string, color?: NoteColor) => string;
+  addNote: (
+    x?: number,
+    y?: number,
+    text?: string,
+    color?: NoteColor,
+    title?: string
+  ) => string;
   updateNote: (
     id: string,
-    patch: Partial<Pick<CanvasNote, "text" | "color">>,
+    patch: Partial<Pick<CanvasNote, "title" | "text" | "color">>,
     skipHistory?: boolean
   ) => void;
   moveNote: (id: string, x: number, y: number, skipHistory?: boolean) => void;
@@ -231,6 +242,11 @@ interface CircuitStoreState {
   setSelectedWireColor: (color: string) => void;
   startOrFinishTapWire: (anchor: WireAnchor) => void;
   addWire: (from: WireAnchor, to: WireAnchor, color?: string) => void;
+  moveWireEndpoint: (
+    wireId: string,
+    end: "from" | "to",
+    newAnchor: WireAnchor
+  ) => void;
   setAvoProbeTarget: (
     avoCompId: string,
     probePin: "red" | "black",
@@ -452,7 +468,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       });
     },
 
-    addComponent: (type, x, y) => {
+    addComponent: (type, x, y, autoSelect = true) => {
       const def = COMPONENT_CATALOG[type];
       if (!def) return;
       const curr = get().project;
@@ -478,7 +494,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           components: [...curr.components, placed],
           updatedAt: Date.now(),
         },
-        { selectedComponentId: placed.id, selectedWireId: null }
+        autoSelect ? { selectedComponentId: placed.id, selectedWireId: null } : {}
       );
     },
 
@@ -1051,7 +1067,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         selectedWireId: null,
       }),
 
-    addNote: (x, y, text = "Catatan baru", color = "yellow") => {
+    addNote: (x, y, text = "Catatan baru", color = "yellow", title = "Catatan") => {
       const curr = get().project;
       const existingNotes = curr.notes ?? [];
       const primaryBb = curr.components.find((c) => isBreadboardType(c.type));
@@ -1062,6 +1078,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         id: `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         x: x !== undefined ? Math.round(x / 4) * 4 : defaultX,
         y: y !== undefined ? Math.round(y / 4) * 4 : defaultY,
+        title: title.slice(0, 48),
         text: text.slice(0, 240),
         color,
       };
@@ -1090,6 +1107,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           ? {
               ...n,
               ...patch,
+              title: patch.title !== undefined ? patch.title.slice(0, 48) : n.title,
               text: patch.text !== undefined ? patch.text.slice(0, 240) : n.text,
             }
           : n
@@ -1419,6 +1437,39 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         },
         {},
         skipHistory
+      );
+    },
+
+    moveWireEndpoint: (wireId, end, newAnchor) => {
+      const curr = get().project;
+      const wire = curr.wires.find((w) => w.id === wireId);
+      if (!wire) return;
+      const otherAnchor = end === "from" ? wire.to : wire.from;
+      const currentAnchor = end === "from" ? wire.from : wire.to;
+      if (sameAnchor(newAnchor, otherAnchor) || sameAnchor(newAnchor, currentAnchor)) {
+        return;
+      }
+      const nextWires = curr.wires.map((w) =>
+        w.id === wireId
+          ? {
+              ...w,
+              ...(end === "from" ? { from: newAnchor } : { to: newAnchor }),
+            }
+          : w
+      );
+      commitProject(
+        {
+          ...curr,
+          wires: nextWires,
+          updatedAt: Date.now(),
+        },
+        {
+          selectedWireId: wireId,
+          selectedComponentId: null,
+          selectedComponentIds: [],
+          selectedNoteId: null,
+          pendingWireStart: null,
+        }
       );
     },
 

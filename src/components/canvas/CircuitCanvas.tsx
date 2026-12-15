@@ -75,7 +75,8 @@ import {
 import {
   getComponentBreadboardPinMatches,
   getComponentsSeatedOnBreadboard,
-  isBreadboardMountableType,
+  isBreadboardSnappableType,
+  snapComponentToBreadboardIfNear,
   type PinHoleMatch,
 } from "@/lib/breadboardSeating";
 import { formatOhms, getResistorColorBandDetails } from "@/lib/resistorColors";
@@ -230,6 +231,7 @@ export function CircuitCanvas() {
   const removeWire = useCircuitStore((s) => s.removeWire);
   const startOrFinishTapWire = useCircuitStore((s) => s.startOrFinishTapWire);
   const addWire = useCircuitStore((s) => s.addWire);
+  const moveWireEndpoint = useCircuitStore((s) => s.moveWireEndpoint);
   const setAvoProbeTarget = useCircuitStore((s) => s.setAvoProbeTarget);
   const updateWire = useCircuitStore((s) => s.updateWire);
   const setAvometerMode = useCircuitStore((s) => s.setAvometerMode);
@@ -264,6 +266,9 @@ export function CircuitCanvas() {
     "passed" | "failed" | null
   >(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [mcuInspectorOpenForId, setMcuInspectorOpenForId] = useState<string | null>(
+    null
+  );
   const resetPopoverRef = useRef<HTMLDivElement | null>(null);
   const testFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wireLabelCheckpointRef = useRef<string | null>(null);
@@ -272,8 +277,9 @@ export function CircuitCanvas() {
   // Pan & Zoom state
   const [pan, setPan] = useState({ x: 24, y: 12 });
   const [zoom, setZoom] = useState(1);
+  const [zoomInput, setZoomInput] = useState("100");
   const [undoToast, setUndoToast] = useState<{ id: number; message: string } | null>(null);
-  const [openCanvasMenu, setOpenCanvasMenu] = useState<"view" | "wire" | null>(
+  const [openCanvasMenu, setOpenCanvasMenu] = useState<"view" | "wire" | "zoom" | null>(
     null
   );
   const [contextMenu, setContextMenu] = useState<
@@ -306,9 +312,13 @@ export function CircuitCanvas() {
   } | null>(null);
 
   // Pointer interaction states
+  const [isDraggingComponent, setIsDraggingComponent] = useState(false);
+  const [isDraggingNote, setIsDraggingNote] = useState(false);
   const [pointerWorld, setPointerWorld] = useState<{ x: number; y: number } | null>(
     null
   );
+  const hoverRafRef = useRef<number | null>(null);
+  const pendingHoverWorldRef = useRef<{ x: number; y: number } | null>(null);
   const [hoveredSnap, setHoveredSnap] = useState<{
     anchor: WireAnchor;
     x: number;
@@ -327,6 +337,12 @@ export function CircuitCanvas() {
   const [activeWireDragOrigin, setActiveWireDragOrigin] = useState<{
     x: number;
     y: number;
+  } | null>(null);
+  const [activeWireEndpointDrag, setActiveWireEndpointDrag] = useState<{
+    wireId: string;
+    end: "from" | "to";
+    fixedPos: { x: number; y: number };
+    color: string;
   } | null>(null);
   const [activeProbeDrag, setActiveProbeDrag] = useState<{
     avoId: string;
@@ -363,6 +379,7 @@ export function CircuitCanvas() {
   const [altHeld, setAltHeld] = useState(false);
   const [powerPulseKey, setPowerPulseKey] = useState(0);
   const noteTextCheckpointRef = useRef<string | null>(null);
+  const noteTitleCheckpointRef = useRef<string | null>(null);
   const [alignmentGuides, setAlignmentGuides] = useState<
     { orientation: "vertical" | "horizontal"; pos: number; from: number; to: number }[]
   >([]);
@@ -427,6 +444,18 @@ export function CircuitCanvas() {
         movedFar: boolean;
       }
     | {
+        mode: "wire-endpoint-drag";
+        wireId: string;
+        end: "from" | "to";
+        fixedAnchor: WireAnchor;
+        fixedPos: { x: number; y: number };
+        origAnchor: WireAnchor;
+        color: string;
+        startWorldX: number;
+        startWorldY: number;
+        movedFar: boolean;
+      }
+    | {
         mode: "probe-drag";
         avoId: string;
         pin: "red" | "black";
@@ -473,14 +502,6 @@ export function CircuitCanvas() {
   // Point 2: Connected 5-hole/rail strip highlight + instant node voltage tooltip on hover
   const hoveredInspector = useMemo(() => {
     if (!hoveredSnap) return null;
-    const isWiring = Boolean(pendingWireStart || activeWireDragOrigin);
-    if (pointerWorld) {
-      const dist = Math.hypot(
-        pointerWorld.x - hoveredSnap.x,
-        pointerWorld.y - hoveredSnap.y
-      );
-      if (dist > (isWiring ? 34 : 18)) return null;
-    }
 
     let nodeId: string | undefined;
     let directStripKey: string | null = null;
@@ -584,9 +605,6 @@ export function CircuitCanvas() {
     };
   }, [
     hoveredSnap,
-    pendingWireStart,
-    activeWireDragOrigin,
-    pointerWorld,
     simulation,
     breadboards,
   ]);
@@ -946,6 +964,7 @@ export function CircuitCanvas() {
     if (pendingWireStart) {
       cancelPendingWire();
     }
+    setMcuInspectorOpenForId(null);
     selectComponent(null);
     selectWire(null);
     selectNote(null);
@@ -1010,9 +1029,17 @@ export function CircuitCanvas() {
 
     const isTouch = e.pointerType === "touch";
     const world = clientToWorld(e.clientX, e.clientY);
-    setPointerWorld(world);
-
     const drag = dragRef.current;
+    if (
+      pendingWireStart ||
+      activeWireDragOrigin ||
+      activeWireEndpointDrag ||
+      drag?.mode === "wire-drag" ||
+      drag?.mode === "wire-endpoint-drag"
+    ) {
+      setPointerWorld(world);
+    }
+
     if (drag) {
       if (drag.mode === "pan") {
         setPan({
@@ -1043,6 +1070,8 @@ export function CircuitCanvas() {
         }
         if (!drag.movedFar) {
           drag.movedFar = true;
+          setIsDraggingNote(true);
+          selectNote(null);
           pushHistoryCheckpoint();
         }
         moveNote(drag.noteId, drag.origX + dx, drag.origY + dy, true);
@@ -1089,6 +1118,9 @@ export function CircuitCanvas() {
 
         if (!drag.movedFar) {
           drag.movedFar = true;
+          setIsDraggingComponent(true);
+          selectComponent(null);
+          setMcuInspectorOpenForId(null);
           if (drag.actuator === "push-cap") {
             setPushButtonPressed(drag.componentId, false);
           }
@@ -1114,12 +1146,29 @@ export function CircuitCanvas() {
               draggedComp.type === "servo-sg90" ||
               draggedComp.type === "dc-motor")
         );
-        let snappedX = isFreeInstrument
-          ? Math.round((drag.origX + dx) / 4) * 4
-          : snapToGrid(drag.origX + dx);
-        let snappedY = isFreeInstrument
-          ? Math.round((drag.origY + dy) / 4) * 4
-          : snapToGrid(drag.origY + dy);
+        const mcuSnap =
+          !drag.isBreadboard &&
+          drag.groupOrigs.length <= 1 &&
+          draggedComp &&
+          (draggedComp.type === "arduino-uno" ||
+            draggedComp.type === "esp32-devkit")
+            ? snapComponentToBreadboardIfNear(
+                draggedComp,
+                drag.origX + dx,
+                drag.origY + dy,
+                breadboards
+              )
+            : null;
+        let snappedX = mcuSnap
+          ? mcuSnap.x
+          : isFreeInstrument
+            ? Math.round((drag.origX + dx) / 4) * 4
+            : snapToGrid(drag.origX + dx);
+        let snappedY = mcuSnap
+          ? mcuSnap.y
+          : isFreeInstrument
+            ? Math.round((drag.origY + dy) / 4) * 4
+            : snapToGrid(drag.origY + dy);
 
         // Compute Smart Alignment Guides when dragging free components / breadboards / non-mounted components
         let nextGuides: {
@@ -1132,12 +1181,13 @@ export function CircuitCanvas() {
           !drag.isBreadboard &&
           drag.groupOrigs.length <= 1 &&
           draggedComp &&
-          isBreadboardMountableType(draggedComp.type)
-            ? getComponentBreadboardPinMatches(
+          isBreadboardSnappableType(draggedComp.type)
+            ? (mcuSnap?.matches ??
+              getComponentBreadboardPinMatches(
                 { ...draggedComp, x: snappedX, y: snappedY },
                 breadboards,
                 10
-              )
+              ))
             : [];
 
         if (
@@ -1275,12 +1325,14 @@ export function CircuitCanvas() {
             [{ id: drag.componentId, x: snappedX, y: snappedY }],
             true
           );
-          if (draggedComp && isBreadboardMountableType(draggedComp.type)) {
-            const matches = getComponentBreadboardPinMatches(
-              { ...draggedComp, x: snappedX, y: snappedY },
-              breadboards,
-              10
-            );
+          if (draggedComp && isBreadboardSnappableType(draggedComp.type)) {
+            const matches =
+              mcuSnap?.matches ??
+              getComponentBreadboardPinMatches(
+                { ...draggedComp, x: snappedX, y: snappedY },
+                breadboards,
+                10
+              );
             setDragHoleHighlights(matches);
             setAlignmentGuides(matches.length > 0 ? [] : nextGuides);
           } else {
@@ -1294,6 +1346,22 @@ export function CircuitCanvas() {
       if (drag.mode === "wire-drag") {
         if (Math.hypot(world.x - drag.startWorldX, world.y - drag.startWorldY) > 12) {
           drag.movedFar = true;
+        }
+      }
+
+      if (drag.mode === "wire-endpoint-drag") {
+        if (
+          !drag.movedFar &&
+          Math.hypot(world.x - drag.startWorldX, world.y - drag.startWorldY) >
+            (isTouch ? 9 : 6)
+        ) {
+          drag.movedFar = true;
+          setActiveWireEndpointDrag({
+            wireId: drag.wireId,
+            end: drag.end,
+            fixedPos: drag.fixedPos,
+            color: drag.color,
+          });
         }
       }
 
@@ -1318,8 +1386,40 @@ export function CircuitCanvas() {
       }
     }
 
-    const snap = findBestAnchorNear(world.x, world.y);
-    setHoveredSnap(snap);
+    pendingHoverWorldRef.current = world;
+    if (hoverRafRef.current === null) {
+      hoverRafRef.current = window.requestAnimationFrame(() => {
+        hoverRafRef.current = null;
+        const hw = pendingHoverWorldRef.current;
+        if (!hw) return;
+        const isWiring = Boolean(
+          pendingWireStart || activeWireDragOrigin || activeWireEndpointDrag
+        );
+        const snap = findBestAnchorNear(hw.x, hw.y, isWiring ? undefined : 18);
+        setHoveredSnap((prev) => {
+          if (!prev && !snap) return prev;
+          if (prev && snap && prev.anchor.kind === snap.anchor.kind) {
+            if (
+              prev.anchor.kind === "pin" &&
+              snap.anchor.kind === "pin" &&
+              prev.anchor.componentId === snap.anchor.componentId &&
+              prev.anchor.pinId === snap.anchor.pinId
+            ) {
+              return prev;
+            }
+            if (
+              prev.anchor.kind === "hole" &&
+              snap.anchor.kind === "hole" &&
+              prev.anchor.breadboardId === snap.anchor.breadboardId &&
+              prev.anchor.holeId === snap.anchor.holeId
+            ) {
+              return prev;
+            }
+          }
+          return snap;
+        });
+      });
+    }
   };
 
   const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -1332,12 +1432,22 @@ export function CircuitCanvas() {
 
     const drag = dragRef.current;
     dragRef.current = null;
+    setIsDraggingComponent(false);
+    setIsDraggingNote(false);
     setDragHoleHighlights([]);
     setAlignmentGuides([]);
     setActiveWireDragOrigin(null);
+    setActiveWireEndpointDrag(null);
     setActiveProbeDrag(null);
     setActivePotBadge(null);
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
+
+    if (drag?.mode === "note") {
+      if (!drag.movedFar) {
+        selectNote(drag.noteId);
+      }
+      return;
+    }
 
     if (drag?.mode === "pot-turn") {
       if (!drag.movedFar) {
@@ -1451,12 +1561,18 @@ export function CircuitCanvas() {
                   : "VDC";
             setAvometerMode(nextMode, drag.componentId);
           }
+        } else {
+          // Plain click on component body (no drag) -> open component menu now
+          if (selectedComponentId !== drag.componentId) {
+            setMcuInspectorOpenForId(null);
+          }
+          selectComponent(drag.componentId);
         }
       } else if (!drag.isBreadboard && drag.groupOrigs.length <= 1) {
         const movedComp = useCircuitStore
           .getState()
           .project.components.find((c) => c.id === drag.componentId);
-        if (movedComp && isBreadboardMountableType(movedComp.type)) {
+        if (movedComp && isBreadboardSnappableType(movedComp.type)) {
           const matches = getComponentBreadboardPinMatches(
             movedComp,
             breadboards,
@@ -1487,6 +1603,20 @@ export function CircuitCanvas() {
       } else {
         // Short tap -> Tap-to-Connect!
         startOrFinishTapWire(drag.startAnchor);
+      }
+      return;
+    }
+
+    if (drag?.mode === "wire-endpoint-drag") {
+      const world = clientToWorld(e.clientX, e.clientY);
+      if (drag.movedFar) {
+        const endSnap = findBestAnchorNear(world.x, world.y, touchSnapRadius);
+        if (endSnap) {
+          moveWireEndpoint(drag.wireId, drag.end, endSnap.anchor);
+          playUiClick("snap", soundEnabled);
+        }
+      } else {
+        selectWire(drag.wireId);
       }
     }
   };
@@ -1537,7 +1667,6 @@ export function CircuitCanvas() {
 
     const comp = project.components.find((c) => c.id === compId);
     if (actuator === "pot-knob" && comp) {
-      selectComponent(compId);
       safeSetPointerCapture(svgRef.current, e.pointerId);
       const wiperVal = comp.props.wiper ?? 0.5;
       dragRef.current = {
@@ -1580,6 +1709,27 @@ export function CircuitCanvas() {
           breadboardId: holeSnap.breadboard.id,
           holeId: holeSnap.hole.holeId,
         };
+        if (selectedWireId && !pendingWireStart && !e.shiftKey) {
+          const selWire = project.wires.find((w) => w.id === selectedWireId);
+          if (selWire) {
+            const matchesFrom =
+              selWire.from.kind === "hole" &&
+              selWire.from.breadboardId === holeAnchor.breadboardId &&
+              selWire.from.holeId === holeAnchor.holeId;
+            const matchesTo =
+              selWire.to.kind === "hole" &&
+              selWire.to.breadboardId === holeAnchor.breadboardId &&
+              selWire.to.holeId === holeAnchor.holeId;
+            if (matchesFrom || matchesTo) {
+              handleWireEndpointPointerDown(
+                selWire.id,
+                matchesFrom ? "from" : "to",
+                e
+              );
+              return;
+            }
+          }
+        }
         safeSetPointerCapture(svgRef.current, e.pointerId);
         dragRef.current = {
           mode: "wire-drag",
@@ -1632,9 +1782,6 @@ export function CircuitCanvas() {
       !isBb &&
       selectedComponentIds.length > 1 &&
       selectedComponentIds.includes(compId);
-    if (!partOfMultiSelection) {
-      selectComponent(compId);
-    }
 
     const groupOrigs = partOfMultiSelection
       ? otherComponents
@@ -1657,7 +1804,7 @@ export function CircuitCanvas() {
           )
         : [];
 
-    if (!isBb && comp && isBreadboardMountableType(comp.type)) {
+    if (!isBb && comp && isBreadboardSnappableType(comp.type)) {
       setDragHoleHighlights(
         getComponentBreadboardPinMatches(comp, breadboards, 10)
       );
@@ -1696,7 +1843,6 @@ export function CircuitCanvas() {
       startOrFinishTapWire({ kind: "pin", componentId: avoId, pinId: pin });
       return;
     }
-    selectComponent(avoId);
     safeSetPointerCapture(svgRef.current, e.pointerId);
     dragRef.current = {
       mode: "probe-drag",
@@ -1730,6 +1876,63 @@ export function CircuitCanvas() {
     setPointerWorld(anchorPos);
   };
 
+  const handleWireEndpointPointerDown = (
+    wireId: string,
+    end: "from" | "to",
+    e: React.PointerEvent<SVGElement>
+  ) => {
+    e.stopPropagation();
+    if (registerTouchPointer(e)) return;
+    const wire = project.wires.find((w) => w.id === wireId);
+    if (!wire) return;
+
+    const movingAnchor = end === "from" ? wire.from : wire.to;
+    const fixedAnchor = end === "from" ? wire.to : wire.from;
+
+    if (pendingWireStart) {
+      startOrFinishTapWire(movingAnchor);
+      return;
+    }
+
+    if (e.shiftKey) {
+      const originPos =
+        resolveAnchorCoords(movingAnchor, project.components) ??
+        clientToWorld(e.clientX, e.clientY);
+      safeSetPointerCapture(svgRef.current, e.pointerId);
+      dragRef.current = {
+        mode: "wire-drag",
+        startAnchor: movingAnchor,
+        startWorldX: originPos.x,
+        startWorldY: originPos.y,
+        movedFar: false,
+      };
+      setActiveWireDragOrigin(originPos);
+      setPointerWorld(originPos);
+      return;
+    }
+
+    const fixedPos = resolveAnchorCoords(fixedAnchor, project.components);
+    const movingPos =
+      resolveAnchorCoords(movingAnchor, project.components) ??
+      clientToWorld(e.clientX, e.clientY);
+    if (!fixedPos) return;
+
+    safeSetPointerCapture(svgRef.current, e.pointerId);
+    dragRef.current = {
+      mode: "wire-endpoint-drag",
+      wireId,
+      end,
+      fixedAnchor,
+      fixedPos,
+      origAnchor: movingAnchor,
+      color: wire.color,
+      startWorldX: movingPos.x,
+      startWorldY: movingPos.y,
+      movedFar: false,
+    };
+    setPointerWorld(movingPos);
+  };
+
   const handleWirePointerDown = (
     wireId: string,
     e: React.PointerEvent<SVGGElement>
@@ -1739,24 +1942,18 @@ export function CircuitCanvas() {
     const isTouch = e.pointerType === "touch";
     const world = clientToWorld(e.clientX, e.clientY);
 
-    // A3: Always prioritize pin/hole anchors over selecting an existing wire at its endpoint
-    const anchorSnap = findBestAnchorNear(world.x, world.y, isTouch ? 16 : 11);
-    if (anchorSnap) {
-      if (pendingWireStart) {
-        startOrFinishTapWire(anchorSnap.anchor);
-      } else {
-        safeSetPointerCapture(svgRef.current, e.pointerId);
-        dragRef.current = {
-          mode: "wire-drag",
-          startAnchor: anchorSnap.anchor,
-          startWorldX: anchorSnap.x,
-          startWorldY: anchorSnap.y,
-          movedFar: false,
-        };
-        setActiveWireDragOrigin({ x: anchorSnap.x, y: anchorSnap.y });
-        setPointerWorld({ x: anchorSnap.x, y: anchorSnap.y });
+    // Check if pointer is near an endpoint of THIS existing wire -> allow lengthening/moving it without adding a new wire!
+    const wire = project.wires.find((w) => w.id === wireId);
+    if (wire) {
+      const pFrom = resolveAnchorCoords(wire.from, project.components);
+      const pTo = resolveAnchorCoords(wire.to, project.components);
+      const dFrom = pFrom ? Math.hypot(world.x - pFrom.x, world.y - pFrom.y) : Infinity;
+      const dTo = pTo ? Math.hypot(world.x - pTo.x, world.y - pTo.y) : Infinity;
+      const endpointRadius = isTouch ? 18 : 13;
+      if (Math.min(dFrom, dTo) <= endpointRadius) {
+        handleWireEndpointPointerDown(wireId, dFrom <= dTo ? "from" : "to", e);
+        return;
       }
-      return;
     }
 
     selectWire(wireId);
@@ -1768,16 +1965,51 @@ export function CircuitCanvas() {
     if (!type || !(type in COMPONENT_CATALOG)) return;
     const world = clientToWorld(e.clientX, e.clientY);
     const def = COMPONENT_CATALOG[type as keyof typeof COMPONENT_CATALOG];
-    addComponent(def.type, world.x - def.width / 2, world.y - def.height / 2);
+    let dropX = world.x - def.width / 2;
+    let dropY = world.y - def.height / 2;
+    if (def.type === "arduino-uno" || def.type === "esp32-devkit") {
+      const mcuSnap = snapComponentToBreadboardIfNear(
+        { id: "drop-preview", type: def.type, x: dropX, y: dropY, rotation: 0, props: {} },
+        dropX,
+        dropY,
+        breadboards
+      );
+      if (mcuSnap) {
+        dropX = mcuSnap.x;
+        dropY = mcuSnap.y;
+      }
+    }
+    addComponent(def.type, dropX, dropY, false);
   };
+
+  const applyZoomCentered = useCallback(
+    (nextZoomRaw: number) => {
+      const nextZoom = Math.max(
+        0.25,
+        Math.min(3.0, Number(nextZoomRaw.toFixed(2)))
+      );
+      const rect = canvasContainerRef.current?.getBoundingClientRect();
+      if (rect && nextZoom !== zoom) {
+        const cx = rect.width / 2;
+        const cy = rect.height / 2;
+        const ratio = nextZoom / zoom;
+        setPan((p) => ({
+          x: cx - (cx - p.x) * ratio,
+          y: cy - (cy - p.y) * ratio,
+        }));
+      }
+      setZoom(nextZoom);
+    },
+    [zoom]
+  );
 
   const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
     if (canvasLocked) return;
     const rect = svgRef.current?.getBoundingClientRect();
     const factor = e.deltaY < 0 ? 1.08 : 0.92;
     const nextZoom = Math.max(
-      0.45,
-      Math.min(2.2, Number((zoom * factor).toFixed(2)))
+      0.25,
+      Math.min(3.0, Number((zoom * factor).toFixed(2)))
     );
     if (!rect || nextZoom === zoom) return;
 
@@ -1889,6 +2121,84 @@ export function CircuitCanvas() {
     return () => window.cancelAnimationFrame(rafId);
   }, [fitView, project.id]);
 
+  // Keep referentially stable pointer handlers so React.memo hits on ComponentSvg & WireLayer
+  const interactionHandlersRef = useRef({
+    handleComponentPointerDown,
+    handlePinClick,
+    handleWirePointerDown,
+    handleWireEndpointPointerDown,
+    handleProbePointerDown,
+  });
+  useEffect(() => {
+    interactionHandlersRef.current = {
+      handleComponentPointerDown,
+      handlePinClick,
+      handleWirePointerDown,
+      handleWireEndpointPointerDown,
+      handleProbePointerDown,
+    };
+  });
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null) {
+        window.cancelAnimationFrame(hoverRafRef.current);
+      }
+    };
+  }, []);
+
+  const onComponentPointerDownStable = useCallback(
+    (
+      compId: string,
+      origX: number,
+      origY: number,
+      e: React.PointerEvent<SVGGElement>
+    ) => {
+      interactionHandlersRef.current.handleComponentPointerDown(
+        compId,
+        origX,
+        origY,
+        e
+      );
+    },
+    []
+  );
+  const onPinClickStable = useCallback(
+    (
+      compId: string,
+      pinId: string,
+      e: React.MouseEvent | React.PointerEvent
+    ) => {
+      interactionHandlersRef.current.handlePinClick(compId, pinId, e);
+    },
+    []
+  );
+  const onWirePointerDownStable = useCallback(
+    (wireId: string, e: React.PointerEvent<SVGGElement>) => {
+      interactionHandlersRef.current.handleWirePointerDown(wireId, e);
+    },
+    []
+  );
+  const onWireEndpointPointerDownStable = useCallback(
+    (
+      wireId: string,
+      end: "from" | "to",
+      e: React.PointerEvent<SVGCircleElement>
+    ) => {
+      interactionHandlersRef.current.handleWireEndpointPointerDown(wireId, end, e);
+    },
+    []
+  );
+  const onProbePointerDownStable = useCallback(
+    (
+      avoId: string,
+      pin: "red" | "black",
+      e: React.PointerEvent<SVGGElement>
+    ) => {
+      interactionHandlersRef.current.handleProbePointerDown(avoId, pin, e);
+    },
+    []
+  );
+
   const pendingOrigin = useMemo(() => {
     if (!pendingWireStart) return null;
     return resolveAnchorCoords(pendingWireStart, project.components);
@@ -1918,6 +2228,7 @@ export function CircuitCanvas() {
       className="g-panel-shadow relative flex-1 min-w-0 min-h-0 overflow-hidden select-none rounded-3xl border border-[#DADCE0] dark:border-[#3C4043]"
       style={{
         backgroundColor: isDark ? "#131314" : "#FFFFFF",
+        contain: "layout style paint",
       }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDropCatalog}
@@ -2311,21 +2622,20 @@ export function CircuitCanvas() {
           >
             <Wand2 className="h-3.5 w-3.5" />
           </motion.button>
-          {appMode === "free-lab" && (
-            <motion.button
-              type="button"
-              whileTap={ICON_TAP}
-              onClick={() => {
-                playUiClick("snap", soundEnabled);
-                addNote();
-              }}
-              className="g-btn inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#FDE293]/90 bg-[#FEF7E0]/85 text-[#B06000] shadow-sm backdrop-blur-xs hover:bg-[#FEF7E0] dark:border-[#F9AB00]/50 dark:bg-[#3D2E05]/75 dark:text-[#FDD663] dark:hover:bg-[#3D2E05]"
-              title="Tambah Catatan / Sticky Note di Kanvas"
-              aria-label="Tambah Catatan di Kanvas"
-            >
-              <StickyNote className="h-3.5 w-3.5" />
-            </motion.button>
-          )}
+          <motion.button
+            type="button"
+            whileTap={ICON_TAP}
+            onClick={() => {
+              playUiClick("snap", soundEnabled);
+              setOpenCanvasMenu(null);
+              addNote();
+            }}
+            className="g-btn inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#DADCE0]/80 bg-white/65 text-[#5F6368] shadow-sm backdrop-blur-xs hover:bg-white/85 hover:text-[#1A73E8] dark:border-[#3C4043]/75 dark:bg-[#242629]/60 dark:text-[#E3E3E3] dark:hover:bg-[#303236]/80 dark:hover:text-[#8AB4F8]"
+            title="Tambah Catatan / Sticky Note di Kanvas"
+            aria-label="Tambah Catatan di Kanvas"
+          >
+            <StickyNote className="h-3.5 w-3.5" />
+          </motion.button>
 
           {/* Compact Translucent History, Selection & Zoom Pill beside cable selector */}
           <div className="flex h-7 items-center gap-0.5 rounded-full border border-[#DADCE0]/80 bg-white/65 px-1 py-0.5 shadow-sm backdrop-blur-xs dark:border-[#3C4043]/75 dark:bg-[#242629]/60">
@@ -2390,20 +2700,148 @@ export function CircuitCanvas() {
             <motion.button
               type="button"
               whileTap={ICON_TAP}
-              onClick={() => setZoom((z) => Math.max(0.38, Number((z - 0.15).toFixed(2))))}
+              onClick={() => applyZoomCentered(zoom - 0.15)}
               className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#5F6368] hover:bg-[#F1F3F4] dark:text-[#E3E3E3] dark:hover:bg-[#282A2C]"
               title="Perkecil"
               aria-label="Perkecil kanvas"
             >
               <Minus className="h-3.5 w-3.5" />
             </motion.button>
-            <span className="hidden sm:inline-block min-w-[34px] text-center font-mono text-[10px] font-bold text-[#5F6368] dark:text-[#9AA0A6]">
-              {Math.round(zoom * 100)}%
-            </span>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (openCanvasMenu === "zoom") {
+                    setOpenCanvasMenu(null);
+                  } else {
+                    setZoomInput(String(Math.round(zoom * 100)));
+                    setOpenCanvasMenu("zoom");
+                  }
+                }}
+                className={`inline-flex h-6 min-w-[38px] items-center justify-center rounded-full px-1.5 font-mono text-[10px] font-bold transition-colors ${
+                  openCanvasMenu === "zoom"
+                    ? "bg-[#E8F0FE] text-[#174EA6] dark:bg-[#1F334D] dark:text-[#D3E3FD]"
+                    : "text-[#5F6368] hover:bg-[#F1F3F4] dark:text-[#E3E3E3] dark:hover:bg-[#282A2C]"
+                }`}
+                title="Klik untuk atur zoom kustom (25%–300%)"
+                aria-label="Atur persentase zoom kanvas"
+                aria-expanded={openCanvasMenu === "zoom"}
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+
+              <AnimatePresence>
+                {openCanvasMenu === "zoom" && (
+                  <motion.div
+                    key="canvas-zoom-menu"
+                    role="dialog"
+                    aria-label="Atur Zoom Kanvas"
+                    variants={POPOVER_MENU}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    transition={POPOVER_SPRING}
+                    className="will-change-transform absolute left-1/2 top-8 z-30 w-56 -translate-x-1/2 origin-top rounded-2xl border border-[#DADCE0] bg-white p-3 shadow-xl dark:border-[#3C4043] dark:bg-[#282A2C]"
+                  >
+                    <p className="mb-1.5 font-mono text-[10px] font-bold tracking-wider text-[#5F6368] uppercase dark:text-[#9AA0A6]">
+                      Zoom Kanvas (25%–300%)
+                    </p>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const parsed = Number(zoomInput);
+                        if (Number.isFinite(parsed)) {
+                          const clamped = Math.max(25, Math.min(300, Math.round(parsed)));
+                          applyZoomCentered(clamped / 100);
+                          setZoomInput(String(clamped));
+                        }
+                        setOpenCanvasMenu(null);
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <div className="relative flex-1">
+                        <input
+                          type="number"
+                          min={25}
+                          max={300}
+                          step={5}
+                          value={zoomInput}
+                          onChange={(e) => setZoomInput(e.target.value)}
+                          aria-label="Persentase zoom kustom"
+                          className="select-text w-full rounded-xl border border-[#DADCE0] bg-[#F8F9FA] py-1 pr-6 pl-2.5 font-mono text-xs font-bold text-[#202124] placeholder:text-[#5F6368] focus:border-[#1A73E8] focus:bg-white focus:outline-none dark:border-[#3C4043] dark:bg-[#1E1F20] dark:text-[#E8EAED] dark:placeholder:text-[#9AA0A6] dark:focus:border-[#8AB4F8] dark:focus:bg-[#1E1F20]"
+                        />
+                        <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 font-mono text-[11px] font-bold text-[#5F6368] dark:text-[#9AA0A6]">
+                          %
+                        </span>
+                      </div>
+                      <button
+                        type="submit"
+                        className="g-btn inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[#1A73E8] text-white hover:bg-[#1557B0] dark:bg-[#8AB4F8] dark:text-[#131314]"
+                        title="Terapkan zoom"
+                        aria-label="Terapkan zoom"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+
+                    <input
+                      type="range"
+                      min={25}
+                      max={300}
+                      step={1}
+                      value={Math.round(zoom * 100)}
+                      onChange={(e) => {
+                        const pct = Number(e.target.value);
+                        setZoomInput(String(pct));
+                        applyZoomCentered(pct / 100);
+                      }}
+                      aria-label="Slider zoom kanvas"
+                      className="mt-2.5 h-1.5 w-full cursor-pointer accent-[#1A73E8]"
+                    />
+
+                    <div className="mt-2.5 grid grid-cols-3 gap-1">
+                      {[50, 75, 100, 125, 150, 200].map((presetPct) => {
+                        const isCurr = Math.round(zoom * 100) === presetPct;
+                        return (
+                          <button
+                            key={presetPct}
+                            type="button"
+                            onClick={() => {
+                              applyZoomCentered(presetPct / 100);
+                              setZoomInput(String(presetPct));
+                              setOpenCanvasMenu(null);
+                            }}
+                            className={`g-btn rounded-lg py-1 font-mono text-[10px] font-bold transition-colors ${
+                              isCurr
+                                ? "bg-[#E8F0FE] text-[#174EA6] dark:bg-[#1F334D] dark:text-[#D3E3FD]"
+                                : "bg-[#F8F9FA] text-[#5F6368] hover:bg-[#F1F3F4] dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:hover:bg-[#35373B]"
+                            }`}
+                          >
+                            {presetPct}%
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fitView();
+                        setOpenCanvasMenu(null);
+                      }}
+                      className="g-btn mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#DADCE0] bg-[#F8F9FA] py-1 font-mono text-[10px] font-bold text-[#202124] hover:bg-[#F1F3F4] dark:border-[#3C4043] dark:bg-[#1E1F20] dark:text-[#E8EAED] dark:hover:bg-[#35373B]"
+                    >
+                      <Scan className="h-3 w-3" />
+                      <span>Pas Layar</span>
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
             <motion.button
               type="button"
               whileTap={ICON_TAP}
-              onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
+              onClick={() => applyZoomCentered(zoom + 0.15)}
               className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#5F6368] hover:bg-[#F1F3F4] dark:text-[#E3E3E3] dark:hover:bg-[#282A2C]"
               title="Perbesar"
               aria-label="Perbesar kanvas"
@@ -2879,20 +3317,32 @@ export function CircuitCanvas() {
               }
               colorblindMode={colorblindMode}
               pendingWireStart={pendingWireStart}
-              onSelectAndDragStart={(e) =>
-                handleComponentPointerDown(comp.id, comp.x, comp.y, e)
-              }
-              onPinClick={(e, pinId) => handlePinClick(comp.id, pinId, e)}
+              onSelectAndDragStart={onComponentPointerDownStable}
+              onPinClick={onPinClickStable}
               onPinHover={setPinTooltip}
             />
           ))}
 
           {/* Active breadboard hole snapping highlights while dragging a component */}
-          {dragHoleHighlights.length > 0 && (
-            <g pointerEvents="none">
-              {dragHoleHighlights.map((m) => (
-                <g key={`${m.pinId}-${m.holeId}`}>
+          {dragHoleHighlights.length > 0 && (() => {
+            const byRow = new Map<number, PinHoleMatch[]>();
+            let minY = Infinity;
+            let maxY = -Infinity;
+            for (const m of dragHoleHighlights) {
+              const ry = Math.round(m.worldY);
+              if (ry < minY) minY = ry;
+              if (ry > maxY) maxY = ry;
+              const arr = byRow.get(ry) ?? [];
+              arr.push(m);
+              byRow.set(ry, arr);
+            }
+            const midY = (minY + maxY) / 2;
+            const hasMultipleRows = byRow.size > 1;
+            return (
+              <g pointerEvents="none">
+                {dragHoleHighlights.map((m) => (
                   <circle
+                    key={`${m.pinId}-${m.holeId}`}
                     cx={m.worldX}
                     cy={m.worldY}
                     r={6.5}
@@ -2901,20 +3351,81 @@ export function CircuitCanvas() {
                     stroke="#10B981"
                     strokeWidth={1.8}
                   />
-                  <text
-                    x={m.worldX}
-                    y={m.worldY - 10}
-                    textAnchor="middle"
-                    fontSize={8}
-                    fontWeight="bold"
-                    fill="#047857"
-                  >
-                    {m.holeId.toUpperCase()}
-                  </text>
-                </g>
-              ))}
-            </g>
-          )}
+                ))}
+                {Array.from(byRow.entries()).map(([rowY, pinsInRow]) => {
+                  const sorted = [...pinsInRow].sort((a, b) => a.worldX - b.worldX);
+                  const placeBelow = hasMultipleRows && rowY > midY;
+                  const labelY = placeBelow ? rowY + 23 : rowY - 19;
+
+                  if (sorted.length > 4) {
+                    const first = sorted[0].holeId.toUpperCase();
+                    const last = sorted[sorted.length - 1].holeId.toUpperCase();
+                    const labelText = `${first}–${last}`;
+                    const cx =
+                      (sorted[0].worldX + sorted[sorted.length - 1].worldX) / 2;
+                    const pillW = Math.max(54, labelText.length * 6.5 + 14);
+                    return (
+                      <g key={`row-pill-${rowY}`}>
+                        <rect
+                          x={cx - pillW / 2}
+                          y={labelY - 10}
+                          width={pillW}
+                          height={15}
+                          rx={7.5}
+                          fill="#0F172A"
+                          fillOpacity={0.92}
+                          stroke="#10B981"
+                          strokeWidth={1.1}
+                        />
+                        <text
+                          x={cx}
+                          y={labelY + 0.5}
+                          textAnchor="middle"
+                          fontSize={8.5}
+                          fontFamily="monospace"
+                          fontWeight="bold"
+                          fill="#A7F3D0"
+                        >
+                          {labelText}
+                        </text>
+                      </g>
+                    );
+                  }
+
+                  return sorted.map((m) => {
+                    const text = m.holeId.toUpperCase();
+                    const pillW = Math.max(22, text.length * 5.8 + 8);
+                    return (
+                      <g key={`lbl-${m.pinId}-${m.holeId}`}>
+                        <rect
+                          x={m.worldX - pillW / 2}
+                          y={labelY - 9}
+                          width={pillW}
+                          height={13}
+                          rx={4.5}
+                          fill="#0F172A"
+                          fillOpacity={0.88}
+                          stroke="#10B981"
+                          strokeWidth={0.9}
+                        />
+                        <text
+                          x={m.worldX}
+                          y={labelY + 0.5}
+                          textAnchor="middle"
+                          fontSize={7.8}
+                          fontFamily="monospace"
+                          fontWeight="bold"
+                          fill="#A7F3D0"
+                        >
+                          {text}
+                        </text>
+                      </g>
+                    );
+                  });
+                })}
+              </g>
+            );
+          })()}
 
           {/* Layer 3: Wires with 2-Layer Halo & Optional Flow Animation */}
           <WireLayer
@@ -2930,16 +3441,28 @@ export function CircuitCanvas() {
             isDark={isDark}
             colorblindMode={colorblindMode}
             activeProbeDrag={activeProbeDrag}
-            onWirePointerDown={handleWirePointerDown}
-            onProbePointerDown={handleProbePointerDown}
+            draggingWireEndpoint={
+              activeWireEndpointDrag
+                ? {
+                    wireId: activeWireEndpointDrag.wireId,
+                    end: activeWireEndpointDrag.end,
+                  }
+                : null
+            }
+            onWirePointerDown={onWirePointerDownStable}
+            onWireEndpointPointerDown={onWireEndpointPointerDownStable}
+            onProbePointerDown={onProbePointerDownStable}
           />
 
           {/* Layer 3.2: Pure SVG Sticky Notes (safe for PNG export, no foreignObject taint) */}
           {(project.notes ?? []).map((note) => {
             const pal = NOTE_PALETTE[note.color] ?? NOTE_PALETTE.yellow;
             const lines = wrapNoteLines(note.text);
+            const rawTitle = note.title?.trim() || "CATATAN";
+            const displayTitle =
+              rawTitle.length > 22 ? `${rawTitle.slice(0, 21)}…` : rawTitle;
             const cardW = 168;
-            const cardH = Math.max(62, 30 + lines.length * 14);
+            const cardH = Math.max(66, 34 + lines.length * 14);
             const isNoteSel = selectedNoteId === note.id;
 
             return (
@@ -2950,8 +3473,8 @@ export function CircuitCanvas() {
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   if (registerTouchPointer(e)) return;
-                  selectNote(note.id);
                   const world = clientToWorld(e.clientX, e.clientY);
+                  safeSetPointerCapture(svgRef.current, e.pointerId);
                   dragRef.current = {
                     mode: "note",
                     noteId: note.id,
@@ -2984,24 +3507,24 @@ export function CircuitCanvas() {
                   strokeWidth={isNoteSel ? 2.4 : 1.4}
                 />
                 <path
-                  d={`M0 10 Q0 0 10 0 L${cardW - 10} 0 Q${cardW} 0 ${cardW} 10 L${cardW} 17 L0 17 Z`}
+                  d={`M0 10 Q0 0 10 0 L${cardW - 10} 0 Q${cardW} 0 ${cardW} 10 L${cardW} 20 L0 20 Z`}
                   fill={pal.header}
-                  opacity={0.28}
+                  opacity={0.3}
                 />
                 <text
                   x={10}
-                  y={12}
-                  fontSize={7.5}
+                  y={13.5}
+                  fontSize={8.5}
                   fontFamily="monospace"
                   fontWeight="bold"
                   fill={pal.text}
-                  letterSpacing="0.06em"
+                  letterSpacing="0.04em"
                 >
-                  CATATAN
+                  {displayTitle}
                 </text>
                 <text
                   x={10}
-                  y={30}
+                  y={33}
                   fontSize={10.5}
                   fontWeight="600"
                   fill={pal.text}
@@ -3135,7 +3658,10 @@ export function CircuitCanvas() {
                 strokeDasharray={altHeld ? "3 2" : undefined}
               />
               <circle cx={hoveredSnap.x} cy={hoveredSnap.y} r={3} fill={altHeld ? "#22D3EE" : "#FACC15"} />
-              {(pendingOrigin || activeWireDragOrigin || activeProbeDrag) && (
+              {(pendingOrigin ||
+                activeWireDragOrigin ||
+                activeWireEndpointDrag ||
+                activeProbeDrag) && (
                 <g transform={`translate(${hoveredSnap.x}, ${hoveredSnap.y - 20})`}>
                   <rect
                     x={-Math.max(30, hoveredSnap.label.length * 3.2)}
@@ -3161,23 +3687,30 @@ export function CircuitCanvas() {
             </g>
           )}
 
-          {/* Live wire preview during Tap-to-Connect OR drag-to-wire */}
-          {(pendingOrigin || activeWireDragOrigin) && pointerWorld && (
-            <path
-              d={buildWireCurvePath(
-                (pendingOrigin ?? activeWireDragOrigin)!,
-                hoveredSnap ? { x: hoveredSnap.x, y: hoveredSnap.y } : pointerWorld,
-                false,
-                wireRouteMode
-              )}
-              fill="none"
-              stroke={selectedWireColor}
-              strokeWidth={3}
-              strokeDasharray="6 4"
-              strokeLinejoin="round"
-              pointerEvents="none"
-            />
-          )}
+          {/* Live wire preview during Tap-to-Connect, drag-to-wire, OR wire endpoint move */}
+          {(pendingOrigin || activeWireDragOrigin || activeWireEndpointDrag) &&
+            pointerWorld && (
+              <path
+                d={buildWireCurvePath(
+                  activeWireEndpointDrag
+                    ? activeWireEndpointDrag.fixedPos
+                    : (pendingOrigin ?? activeWireDragOrigin)!,
+                  hoveredSnap ? { x: hoveredSnap.x, y: hoveredSnap.y } : pointerWorld,
+                  false,
+                  wireRouteMode
+                )}
+                fill="none"
+                stroke={
+                  activeWireEndpointDrag
+                    ? activeWireEndpointDrag.color
+                    : selectedWireColor
+                }
+                strokeWidth={3}
+                strokeDasharray="6 4"
+                strokeLinejoin="round"
+                pointerEvents="none"
+              />
+            )}
 
           {/* Unified Instant Node Voltage & IC Pin 1-14 Tooltip inside SVG world */}
           {(pinTooltip || hoveredInspector) && (() => {
@@ -3350,9 +3883,69 @@ export function CircuitCanvas() {
         </g>
       </svg>
 
-      {/* Bottom-Right Selected Component Inspector Card */}
+      {/* Bottom-Right Selected Component Inspector Card (never shown while dragging) */}
       <AnimatePresence>
-        {selectedComponent && selectedDef && (() => {
+        {!isDraggingComponent && selectedComponent && selectedDef && (() => {
+          const isMcuSelected =
+            selectedComponent.type === "arduino-uno" ||
+            selectedComponent.type === "esp32-devkit";
+          const isMcuExpanded =
+            !isMcuSelected || mcuInspectorOpenForId === selectedComponent.id;
+
+          if (isMcuSelected && !isMcuExpanded) {
+            const mcuBoard =
+              selectedComponent.type === "arduino-uno"
+                ? "arduino-uno"
+                : "esp32-devkit";
+            return (
+              <motion.div
+                key={`mcu-bar-${selectedComponent.id}`}
+                initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.97 }}
+                transition={GENTLE_SPRING}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute right-14 bottom-2 z-20 flex items-center gap-1.5 rounded-2xl border border-[#DADCE0] bg-white/95 px-2.5 py-1.5 shadow-lg backdrop-blur-sm sm:right-16 sm:bottom-3 dark:border-[#3C4043] dark:bg-[#242629]/95"
+              >
+                <span className="max-w-28 truncate font-mono text-[11px] font-bold text-[#202124] uppercase dark:text-[#E8EAED]">
+                  {selectedComponent.label || selectedDef.shortName}
+                </span>
+                <button
+                  type="button"
+                  data-mcu-open-panel="true"
+                  onClick={() => setMcuInspectorOpenForId(selectedComponent.id)}
+                  className="g-btn inline-flex items-center gap-1 rounded-xl border border-[#DADCE0] bg-[#F8F9FA] px-2.5 py-1 font-mono text-[11px] font-bold text-[#202124] hover:border-[#AECBFA] hover:bg-[#E8F0FE] hover:text-[#174EA6] dark:border-[#3C4043] dark:bg-[#2E3033] dark:text-[#E8EAED] dark:hover:border-[#8AB4F8]/50 dark:hover:bg-[#1F334D] dark:hover:text-[#8AB4F8]"
+                  title="Buka panel kontrol pin & USB mikrokontroler"
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  Panel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiClick("toggle", soundEnabled);
+                    useCircuitStore
+                      .getState()
+                      .openCodeEditorForMcu(selectedComponent.id, mcuBoard);
+                  }}
+                  className="g-btn inline-flex items-center gap-1 rounded-xl border border-[#AECBFA] bg-[#E8F0FE] px-2.5 py-1 font-mono text-[11px] font-bold text-[#174EA6] hover:bg-[#D2E3FC] dark:border-[#8AB4F8]/40 dark:bg-[#1F334D] dark:text-[#8AB4F8] dark:hover:bg-[#274060]"
+                  title="Buka Code Editor (.ino)"
+                >
+                  <Code2 className="h-3 w-3" />
+                  Kode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectComponent(null)}
+                  className="g-btn rounded-full p-1 text-[#5F6368] hover:bg-[#F1F3F4] dark:text-[#9AA0A6] dark:hover:bg-[#35373B]"
+                  aria-label="Tutup pilihan mikrokontroler"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </motion.div>
+            );
+          }
+
           const hasAttachedWires = project.wires.some(
             (w) =>
               (w.from.kind === "pin" && w.from.componentId === selectedComponent.id) ||
@@ -3374,7 +3967,9 @@ export function CircuitCanvas() {
             </p>
             <button
               type="button"
-              onClick={() => selectComponent(null)}
+              onClick={() =>
+                isMcuSelected ? setMcuInspectorOpenForId(null) : selectComponent(null)
+              }
               className="g-btn rounded-full p-1 text-[#5F6368] hover:bg-[#F1F3F4] dark:text-[#9AA0A6] dark:hover:bg-[#35373B]"
               aria-label="Tutup panel properti"
             >
@@ -4502,7 +5097,7 @@ export function CircuitCanvas() {
           const activeNote = selectedNoteId
             ? (project.notes ?? []).find((n) => n.id === selectedNoteId)
             : undefined;
-          if (!activeNote) return null;
+          if (!activeNote || isDraggingNote) return null;
           return (
             <motion.div
               key={`note-editor-${activeNote.id}`}
@@ -4564,6 +5159,33 @@ export function CircuitCanvas() {
                 </div>
               </div>
 
+              <div className="mb-2 space-y-1">
+                <label
+                  htmlFor="note-title-input"
+                  className="block font-mono text-[10px] font-bold tracking-wider text-[#5F6368] uppercase dark:text-[#9AA0A6]"
+                >
+                  Judul Catatan
+                </label>
+                <input
+                  id="note-title-input"
+                  type="text"
+                  maxLength={48}
+                  value={activeNote.title ?? ""}
+                  placeholder="Contoh: Tahap 1, Pembagi Tegangan..."
+                  onFocus={() => {
+                    noteTitleCheckpointRef.current = activeNote.title ?? "";
+                    pushHistoryCheckpoint();
+                  }}
+                  onChange={(e) => {
+                    updateNote(activeNote.id, { title: e.target.value }, true);
+                  }}
+                  onBlur={() => {
+                    noteTitleCheckpointRef.current = null;
+                  }}
+                  className="select-text w-full rounded-xl border border-[#DADCE0] bg-[#F8F9FA] px-2.5 py-1.5 text-xs font-semibold text-[#202124] placeholder:text-[#5F6368] focus:border-[#1A73E8] focus:bg-white focus:outline-none dark:border-[#3C4043] dark:bg-[#181A1D] dark:text-[#E8EAED] dark:placeholder:text-[#9AA0A6] dark:focus:border-[#8AB4F8] dark:focus:bg-[#181A1D]"
+                />
+              </div>
+
               <textarea
                 rows={3}
                 maxLength={180}
@@ -4579,7 +5201,7 @@ export function CircuitCanvas() {
                 onBlur={() => {
                   noteTextCheckpointRef.current = null;
                 }}
-                className="w-full resize-none rounded-xl border border-[#DADCE0] bg-[#F8F9FA] p-2 text-xs text-[#202124] focus:border-[#1A73E8] focus:bg-white focus:outline-none dark:border-[#3C4043] dark:bg-[#181A1D] dark:text-[#E8EAED] dark:focus:border-[#8AB4F8]"
+                className="w-full resize-none rounded-xl border border-[#DADCE0] bg-[#F8F9FA] p-2 text-xs text-[#202124] placeholder:text-[#5F6368] focus:border-[#1A73E8] focus:bg-white focus:outline-none dark:border-[#3C4043] dark:bg-[#181A1D] dark:text-[#E8EAED] dark:placeholder:text-[#9AA0A6] dark:focus:border-[#8AB4F8] dark:focus:bg-[#181A1D]"
               />
             </motion.div>
           );
@@ -4620,6 +5242,9 @@ export function CircuitCanvas() {
                 </div>
                 <p className="mt-0.5 truncate text-[11px] text-[#5F6368] dark:text-[#9AA0A6]">
                   {fromText} ↔ {toText}
+                </p>
+                <p className="mt-0.5 text-[10px] text-[#5F6368]/85 dark:text-[#9AA0A6]/85">
+                  Seret ujung kabel untuk memanjangkan atau memindah titiknya.
                 </p>
                 {currentMa > 0.005 && (
                   <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#B06000] dark:text-[#FDD663]">

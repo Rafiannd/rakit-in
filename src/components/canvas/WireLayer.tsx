@@ -38,7 +38,16 @@ interface WireLayerProps {
     x: number;
     y: number;
   } | null;
+  draggingWireEndpoint?: {
+    wireId: string;
+    end: "from" | "to";
+  } | null;
   onWirePointerDown: (id: string, e: React.PointerEvent<SVGGElement>) => void;
+  onWireEndpointPointerDown?: (
+    id: string,
+    end: "from" | "to",
+    e: React.PointerEvent<SVGCircleElement>
+  ) => void;
   onProbePointerDown?: (
     avoId: string,
     pin: "red" | "black",
@@ -254,7 +263,9 @@ export const WireLayer = React.memo(function WireLayer({
   isDark,
   colorblindMode = "off",
   activeProbeDrag,
+  draggingWireEndpoint,
   onWirePointerDown,
+  onWireEndpointPointerDown,
   onProbePointerDown,
 }: WireLayerProps) {
   const avoComps = components.filter((c) => c.type === "avo-probe");
@@ -342,10 +353,14 @@ export const WireLayer = React.memo(function WireLayer({
   return (
     <g>
       {/* Pass 1: Wire Halos, Insulation Cores, Flow Animations & Caps */}
-      {renderedWires.map((item) => (
+      {renderedWires.map((item) => {
+        const isDraggingThisWire =
+          draggingWireEndpoint?.wireId === item.wire.id;
+        return (
         <g
           key={item.wire.id}
           className="cursor-pointer"
+          opacity={isDraggingThisWire ? 0.24 : 1}
           onPointerDown={(e) => onWirePointerDown(item.wire.id, e)}
         >
           {/* Layer 1: Contrasting SVG Halo */}
@@ -461,19 +476,19 @@ export const WireLayer = React.memo(function WireLayer({
               <circle
                 cx={item.p1.x}
                 cy={item.p1.y}
-                r={3.6}
-                fill={item.wire.color}
-                stroke={item.haloStroke}
-                strokeWidth={1.2}
+                r={item.isSelected ? 5.6 : 3.6}
+                fill={item.isSelected ? "#FFFFFF" : item.wire.color}
+                stroke={item.isSelected ? "#1A73E8" : item.haloStroke}
+                strokeWidth={item.isSelected ? 2 : 1.2}
                 pointerEvents="none"
               />
               <circle
                 cx={item.p2.x}
                 cy={item.p2.y}
-                r={3.6}
-                fill={item.wire.color}
-                stroke={item.haloStroke}
-                strokeWidth={1.2}
+                r={item.isSelected ? 5.6 : 3.6}
+                fill={item.isSelected ? "#FFFFFF" : item.wire.color}
+                stroke={item.isSelected ? "#1A73E8" : item.haloStroke}
+                strokeWidth={item.isSelected ? 2 : 1.2}
                 pointerEvents="none"
               />
             </>
@@ -487,8 +502,42 @@ export const WireLayer = React.memo(function WireLayer({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+          {/* Draggable endpoint handles to move/lengthen existing wire without duplicating */}
+          <circle
+            cx={item.p1.x}
+            cy={item.p1.y}
+            r={item.isSelected ? 11 : 9}
+            fill="transparent"
+            className="cursor-grab active:cursor-grabbing"
+            data-wire-id={item.wire.id}
+            data-wire-endpoint="from"
+            onPointerDown={(e) => {
+              if (onWireEndpointPointerDown) {
+                onWireEndpointPointerDown(item.wire.id, "from", e);
+              } else {
+                onWirePointerDown(item.wire.id, e);
+              }
+            }}
+          />
+          <circle
+            cx={item.p2.x}
+            cy={item.p2.y}
+            r={item.isSelected ? 11 : 9}
+            fill="transparent"
+            className="cursor-grab active:cursor-grabbing"
+            data-wire-id={item.wire.id}
+            data-wire-endpoint="to"
+            onPointerDown={(e) => {
+              if (onWireEndpointPointerDown) {
+                onWireEndpointPointerDown(item.wire.id, "to", e);
+              } else {
+                onWirePointerDown(item.wire.id, e);
+              }
+            }}
+          />
         </g>
-      ))}
+        );
+      })}
 
       {/* Pass 2: Wire Labels rendered above all wire strokes so cables never cross text */}
       {showWireLabels &&

@@ -19,7 +19,10 @@ import { evaluateLiveQuestSteps } from "@/engine/questStepTracker";
 import { validateQuestCircuit } from "@/engine/questValidator";
 import { simulateCircuit } from "@/engine/simulateCircuit";
 import { generateTruthTable } from "@/engine/truthTableGenerator";
+import { useCircuitStore } from "@/store/useCircuitStore";
+import { shouldAutoOpenPlacementGuide } from "@/store/useQuestStore";
 import { buildCircuitSummaryText } from "@/lib/circuitSummary";
+import { snapComponentToBreadboardIfNear } from "@/lib/breadboardSeating";
 import {
   MCU_CODE_TEMPLATES,
 } from "@/data/mcuCodeTemplates";
@@ -674,6 +677,7 @@ test("Shareable circuit URL round-trips sticky notes cleanly via #circuit=v1 has
         id: "note-1",
         x: 320,
         y: 64,
+        title: "Tahap 1",
         text: "Tahap 1: Pembagi Tegangan",
         color: "blue" as const,
       },
@@ -684,6 +688,7 @@ test("Shareable circuit URL round-trips sticky notes cleanly via #circuit=v1 has
   const decoded = decodeCircuitFromHash(hash);
   assert.ok(decoded, "Decoded project with notes must succeed");
   assert.equal(decoded.notes?.length, 1);
+  assert.equal(decoded.notes?.[0].title, "Tahap 1");
   assert.equal(decoded.notes?.[0].text, "Tahap 1: Pembagi Tegangan");
   assert.equal(decoded.notes?.[0].color, "blue");
 });
@@ -1163,4 +1168,249 @@ test("MNA solver respects MCU gpioModes INPUT_PULLUP, pwmOutputs & exposes pinVo
     Math.abs((state.pinVoltages?.d11 ?? 0) - 2.0) < 0.25,
     "40% PWM on d11 must produce ~2.0V average"
   );
+});
+
+test("Arduino Uno R3 and ESP32 snap cleanly onto breadboard holes and conduct through terminal strips", () => {
+  const bb: PlacedComponent = {
+    id: "bb1",
+    type: "breadboard-400",
+    x: 288,
+    y: 128,
+    rotation: 0,
+    props: {},
+  };
+  const uno: PlacedComponent = {
+    id: "uno1",
+    type: "arduino-uno",
+    x: 0,
+    y: 0,
+    rotation: 0,
+    props: { enabled: true },
+  };
+  const esp: PlacedComponent = {
+    id: "esp1",
+    type: "esp32-devkit",
+    x: 0,
+    y: 0,
+    rotation: 0,
+    props: { enabled: true, gpioOutputs: { gpio5: true } },
+  };
+
+  // Near top-left of breadboard terminal area -> snaps all 18 Arduino pins & 20 ESP32 pins cleanly
+  const unoSnap = snapComponentToBreadboardIfNear(uno, 304, 190, [bb]);
+  assert.ok(unoSnap, "Arduino Uno R3 must snap to breadboard when dragged nearby");
+  assert.equal(unoSnap.matches.length, 18, "All 18 Arduino pins must seat onto breadboard holes");
+
+  const espSnap = snapComponentToBreadboardIfNear(esp, 360, 224, [bb]);
+  assert.ok(espSnap, "ESP32 DevKit V1 must snap to breadboard when dragged nearby");
+  assert.equal(espSnap.matches.length, 20, "All 20 ESP32 pins must seat onto breadboard holes");
+
+  // Far away from breadboard -> stays free-moving (null)
+  assert.equal(snapComponentToBreadboardIfNear(uno, 24, 520, [bb]), null);
+  assert.equal(snapComponentToBreadboardIfNear(esp, 24, 520, [bb]), null);
+
+  // Electrical continuity test without jumper wires:
+  // Snap Arduino Uno R3 onto breadboard (gnd_top at x=64 is leftmost top pin, d11 at x=112 is 3 cols right):
+  // Route D11 (+5V) -> Resistor 220 Ohm (span 4 cols left to col c-1) -> LED (+1 col right to gnd_top col c) -> GND_TOP
+  const seatedUno: PlacedComponent = {
+    ...uno,
+    x: unoSnap.x,
+    y: unoSnap.y,
+    props: { enabled: true, gpioOutputs: { d11: true } },
+  };
+  const gndMatch = unoSnap.matches.find((m) => m.pinId === "gnd_top");
+  assert.ok(gndMatch);
+
+  // Resistor (width 96, height 32, p1=(16,16), p2=(80,16)): p1 at gnd-16, p2 at d11 (gnd+48) -> x = gndMatch.worldX - 32
+  const res: PlacedComponent = {
+    id: "r1",
+    type: "resistor",
+    x: gndMatch.worldX - 32,
+    y: bb.y + 64 - 16,
+    rotation: 0,
+    props: { resistance: 220 },
+  };
+  // LED (width 48, height 64, a=(16,48), k=(32,48)): a at gnd-16, k at gnd -> x = gndMatch.worldX - 32
+  const led: PlacedComponent = {
+    id: "l1",
+    type: "led",
+    x: gndMatch.worldX - 32,
+    y: bb.y + 80 - 48,
+    rotation: 0,
+    props: { ledColor: "merah" },
+  };
+
+  const sim = simulateCircuit([bb, seatedUno, res, led], [], "VDC", true);
+  const ledSt = sim.ledStates["l1"];
+  assert.ok(ledSt && ledSt.brightness > 0.1, "LED plugged into Arduino breadboard strips must light up with zero jumper wires");
+  assert.ok(ledSt.currentMa >= 3 && ledSt.currentMa <= 25, `Expected safe current 3..25 mA, got ${ledSt.currentMa}`);
+
+  const offBoardUno: PlacedComponent = { ...uno, x: 24, y: 460 };
+  const offBoardSim = simulateCircuit([bb, offBoardUno], [], "VDC", true);
+  const mistakes = analyzePlacementMistakes(
+    {
+      id: "bab4-compat",
+      name: "Bab 4 Compat",
+      version: 1,
+      updatedAt: 0,
+      components: [bb, offBoardUno],
+      wires: [],
+    },
+    offBoardSim
+  );
+  assert.equal(mistakes.length, 0, "Off-board Arduino must not trigger false floating placement mistakes");
+});
+
+test("Smart 3-strike value guidance adjusts existing resistor/supply instead of duplicating resistors", () => {
+  const bb: PlacedComponent = {
+    id: "bb-1",
+    type: "breadboard-400",
+    x: 288,
+    y: 128,
+    rotation: 0,
+    props: {},
+  };
+  const psu: PlacedComponent = {
+    id: "psu-1",
+    type: "dc-supply",
+    x: 64,
+    y: 80,
+    rotation: 0,
+    props: { enabled: true, voltage: 12 },
+  };
+  const res: PlacedComponent = {
+    id: "r-1",
+    type: "resistor",
+    x: 400,
+    y: 240,
+    rotation: 0,
+    label: "R1",
+    props: { resistance: 220 },
+  };
+  const led: PlacedComponent = {
+    id: "l-1",
+    type: "led",
+    x: 528,
+    y: 176,
+    rotation: 0,
+    label: "LED1",
+    props: { ledColor: "merah" },
+  };
+  const wires: Wire[] = [
+    {
+      id: "w-vcc",
+      from: { kind: "pin", componentId: "psu-1", pinId: "pos" },
+      to: { kind: "hole", breadboardId: "bb-1", holeId: "a7" },
+      color: "#EF4444",
+    },
+    {
+      id: "w-rl",
+      from: { kind: "hole", breadboardId: "bb-1", holeId: "a11" },
+      to: { kind: "hole", breadboardId: "bb-1", holeId: "a15" },
+      color: "#F59E0B",
+    },
+    {
+      id: "w-gnd",
+      from: { kind: "hole", breadboardId: "bb-1", holeId: "a16" },
+      to: { kind: "pin", componentId: "psu-1", pinId: "neg" },
+      color: "#111827",
+    },
+  ];
+  const comps = [bb, psu, res, led];
+  const sim = simulateCircuit(comps, wires, "VDC", true);
+  const mistakes = analyzePlacementMistakes(
+    { id: "q1-1-led-aman", name: "Overcurrent 12V", version: 1, updatedAt: 0, components: comps, wires },
+    sim
+  );
+
+  const ocMistake = mistakes.find((m) => m.code === "LED_OVERCURRENT");
+  assert.ok(ocMistake, "Expected LED_OVERCURRENT mistake at 12V with 220Ω");
+  assert.equal(ocMistake.ghostTarget?.mode, "rotate", "Must highlight existing resistor for value change, not add a second resistor");
+  assert.equal(ocMistake.ghostTarget?.componentId, "r-1");
+  assert.ok(ocMistake.autoFix, "Must expose one-click autoFix for safe resistance");
+  const nextR = ocMistake.autoFix.updates[0]?.propsPatch.resistance ?? 0;
+  assert.ok(nextR >= 680, `Expected safe resistor >= 680Ω for 12V LED, got ${nextR}`);
+
+  // Quest blueprint ghosts must NOT suggest adding extra resistors when user already placed 1 resistor & 1 LED
+  const bpGhosts = resolveQuestBlueprintGhosts("q1-1-led-aman", comps);
+  assert.equal(
+    bpGhosts.filter((g) => g.componentType === "resistor").length,
+    0,
+    "Blueprint must not ask to add extra resistors when user already placed required resistor"
+  );
+
+  // IC 74LS + 9V supply must propose setting DC supply to 5V
+  const icProjectComps: PlacedComponent[] = [
+    bb,
+    { id: "psu-9", type: "dc-supply", x: 64, y: 80, rotation: 0, props: { enabled: true, voltage: 9 } },
+    { id: "ic-1", type: "ic-74ls08", x: 448, y: 240, rotation: 0, props: {} },
+  ];
+  const icWires: Wire[] = [
+    { id: "w-v", from: { kind: "pin", componentId: "psu-9", pinId: "pos" }, to: { kind: "pin", componentId: "ic-1", pinId: "p14" }, color: "#EF4444" },
+    { id: "w-g", from: { kind: "pin", componentId: "ic-1", pinId: "p7" }, to: { kind: "pin", componentId: "psu-9", pinId: "neg" }, color: "#111827" },
+  ];
+  const icSim = simulateCircuit(icProjectComps, icWires, "VDC", true);
+  const icMistakes = analyzePlacementMistakes(
+    { id: "q2-2-gerbang-and", name: "IC 9V", version: 1, updatedAt: 0, components: icProjectComps, wires: icWires },
+    icSim
+  );
+  const voltageMistake = icMistakes.find(
+    (m) => m.code === "IC_VOLTAGE_INVALID" || m.code === "SUPPLY_VOLTAGE_MISMATCH"
+  );
+  assert.ok(voltageMistake?.autoFix, "Must offer autoFix to set DC Supply to 5V for 74LS IC");
+  assert.equal(voltageMistake.autoFix.updates[0]?.propsPatch.voltage, 5);
+});
+
+test("moveWireEndpoint lengthens an existing wire without creating duplicate wires & note title updates", () => {
+  const starter = createStarterProject();
+  const bb = starter.components.find((c) => c.type === "breadboard-400");
+  assert.ok(bb);
+
+  useCircuitStore.getState().loadProjectData({
+    ...starter,
+    wires: [],
+    notes: [],
+  });
+
+  useCircuitStore.getState().addWire(
+    { kind: "hole", breadboardId: bb.id, holeId: "a1" },
+    { kind: "hole", breadboardId: bb.id, holeId: "c1" },
+    "#2563EB"
+  );
+  let wires = useCircuitStore.getState().project.wires;
+  assert.equal(wires.length, 1);
+
+  useCircuitStore.getState().moveWireEndpoint(
+    wires[0].id,
+    "to",
+    { kind: "hole", breadboardId: bb.id, holeId: "c4" }
+  );
+  wires = useCircuitStore.getState().project.wires;
+  assert.equal(wires.length, 1, "Lengthening wire must keep exact wire count = 1");
+  assert.equal(wires[0].from.kind === "hole" ? wires[0].from.holeId : "", "a1");
+  assert.equal(wires[0].to.kind === "hole" ? wires[0].to.holeId : "", "c4");
+
+  useCircuitStore.getState().undo();
+  wires = useCircuitStore.getState().project.wires;
+  assert.equal(wires[0].to.kind === "hole" ? wires[0].to.holeId : "", "c1");
+
+  const noteId = useCircuitStore.getState().addNote(100, 120, "Cek arus LED", "yellow", "Judul Awal");
+  useCircuitStore.getState().updateNote(noteId, { title: "Judul Baru" });
+  const savedNote = useCircuitStore.getState().project.notes?.find((n) => n.id === noteId);
+  assert.equal(savedNote?.title, "Judul Baru");
+});
+
+test("shouldAutoOpenPlacementGuide opens at 3rd mistake and then every 5 mistakes thereafter", () => {
+  assert.equal(shouldAutoOpenPlacementGuide(0), false);
+  assert.equal(shouldAutoOpenPlacementGuide(1), false);
+  assert.equal(shouldAutoOpenPlacementGuide(2), false);
+  assert.equal(shouldAutoOpenPlacementGuide(3), true);
+  assert.equal(shouldAutoOpenPlacementGuide(4), false);
+  assert.equal(shouldAutoOpenPlacementGuide(5), false);
+  assert.equal(shouldAutoOpenPlacementGuide(6), false);
+  assert.equal(shouldAutoOpenPlacementGuide(7), false);
+  assert.equal(shouldAutoOpenPlacementGuide(8), true);
+  assert.equal(shouldAutoOpenPlacementGuide(9), false);
+  assert.equal(shouldAutoOpenPlacementGuide(12), false);
+  assert.equal(shouldAutoOpenPlacementGuide(13), true);
 });

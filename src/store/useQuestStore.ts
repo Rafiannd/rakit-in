@@ -26,6 +26,17 @@ import type {
 } from "@/types/quest";
 
 const PLACEMENT_MISTAKE_THRESHOLD = 3;
+export const PLACEMENT_GUIDE_REOPEN_INTERVAL = 5;
+
+export function shouldAutoOpenPlacementGuide(mistakeCount: number): boolean {
+  if (mistakeCount < PLACEMENT_MISTAKE_THRESHOLD) return false;
+  if (mistakeCount === PLACEMENT_MISTAKE_THRESHOLD) return true;
+  return (
+    (mistakeCount - PLACEMENT_MISTAKE_THRESHOLD) %
+      PLACEMENT_GUIDE_REOPEN_INTERVAL ===
+    0
+  );
+}
 
 export type ColorblindMode =
   | "off"
@@ -326,13 +337,18 @@ export const useQuestStore = create<QuestStoreState>((set, get) => ({
 
       const nextCount = s.placementMistakeCount + 1;
       const unlocked = nextCount >= PLACEMENT_MISTAKE_THRESHOLD;
+      const shouldOpen = shouldAutoOpenPlacementGuide(nextCount);
       return {
         validationResult: result,
         showCompletionModal: false,
         placementMistakeCount: nextCount,
         placementGuideUnlocked: unlocked,
-        placementGuideOpen: unlocked ? true : s.placementGuideOpen,
-        ghostOverlayVisible: unlocked ? true : s.ghostOverlayVisible,
+        placementGuideOpen: shouldOpen ? true : s.placementGuideOpen,
+        ghostOverlayVisible: shouldOpen
+          ? true
+          : unlocked
+            ? s.ghostOverlayVisible
+            : false,
         mistakeNotice: null,
       };
     });
@@ -554,13 +570,18 @@ export const useQuestStore = create<QuestStoreState>((set, get) => ({
 
       const nextCount = s.placementMistakeCount + 1;
       const unlocked = nextCount >= PLACEMENT_MISTAKE_THRESHOLD;
+      const shouldOpen = shouldAutoOpenPlacementGuide(nextCount);
 
       return {
         activeMistakes: mistakes,
         placementMistakeCount: nextCount,
         placementGuideUnlocked: unlocked,
-        placementGuideOpen: unlocked ? true : false,
-        ghostOverlayVisible: unlocked ? true : false,
+        placementGuideOpen: shouldOpen ? true : s.placementGuideOpen,
+        ghostOverlayVisible: shouldOpen
+          ? true
+          : unlocked
+            ? s.ghostOverlayVisible
+            : false,
         mistakeNotice: null,
       };
     }),

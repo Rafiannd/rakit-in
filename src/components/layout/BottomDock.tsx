@@ -24,6 +24,7 @@ import {
   RotateCw,
   ShieldAlert,
   Trash2,
+  Wand2,
   X,
   XCircle,
 } from "lucide-react";
@@ -1147,12 +1148,30 @@ export function MistakeTrackerPanel() {
                   {activeMistakes.slice(0, 3).map((m) => (
                     <div
                       key={m.eventKey}
-                      className="flex items-start gap-1.5 rounded-xl border border-[#FDE293] bg-[#FEF7E0] px-2.5 py-1.5 text-[11px] text-[#B06000] dark:border-[#F9AB00]/45 dark:bg-[#3D2E05] dark:text-[#FDD663]"
+                      className="flex flex-col gap-1.5 rounded-xl border border-[#FDE293] bg-[#FEF7E0] px-2.5 py-1.5 text-[11px] text-[#B06000] dark:border-[#F9AB00]/45 dark:bg-[#3D2E05] dark:text-[#FDD663]"
                     >
-                      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                      <span className="min-w-0 font-semibold leading-snug">
-                        {m.title}
-                      </span>
+                      <div className="flex items-start gap-1.5">
+                        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                        <span className="min-w-0 font-semibold leading-snug">
+                          {m.title}
+                        </span>
+                      </div>
+                      {placementGuideUnlocked && m.autoFix && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const store = useCircuitStore.getState();
+                            store.pushHistoryCheckpoint();
+                            for (const u of m.autoFix!.updates) {
+                              store.updateComponentProps(u.componentId, u.propsPatch, true);
+                            }
+                          }}
+                          className="g-btn inline-flex w-fit items-center gap-1 rounded-lg bg-[#1A73E8] px-2 py-0.5 font-mono text-[10px] font-bold text-white hover:bg-[#1557B0] dark:bg-[#8AB4F8] dark:text-[#131314]"
+                        >
+                          <Wand2 className="h-2.5 w-2.5" />
+                          <span>Sesuaikan ({m.autoFix.label})</span>
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>

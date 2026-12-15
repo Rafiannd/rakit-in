@@ -115,7 +115,20 @@ export type PlacementMistakeCode =
   | "LED_REVERSE_POLARITY"
   | "SHORT_CIRCUIT"
   | "LED_OVERCURRENT"
+  | "RESISTOR_OVERHEAT"
+  | "IC_VOLTAGE_INVALID"
+  | "SUPPLY_VOLTAGE_MISMATCH"
   | "TTL_PULLDOWN_TOO_HIGH";
+
+export interface PlacementAutoFixUpdate {
+  componentId: string;
+  propsPatch: Partial<import("@/types/circuit").ComponentProperties>;
+}
+
+export interface PlacementAutoFix {
+  label: string;
+  updates: PlacementAutoFixUpdate[];
+}
 
 export type PlacementDiagramKind =
   | "same-strip"
@@ -161,4 +174,5 @@ export interface PlacementMistake {
   suggestedTarget?: string;
   ghostTarget?: PlacementGhostTarget;
   diagramKind: PlacementDiagramKind;
+  autoFix?: PlacementAutoFix;
 }

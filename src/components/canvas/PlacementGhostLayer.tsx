@@ -178,9 +178,7 @@ export function PlacementGhostLayer() {
       );
     }
 
-    const mistakeGuidedTypes = new Set(
-      result.filter((r) => r.mode === "move").map((r) => r.componentType)
-    );
+    const mistakeGuidedTypes = new Set(result.map((r) => r.componentType));
 
     // 2. Quest blueprint green shadows (for missing or unseated quest parts in Quest mode)
     if (appMode === "quest" && activeQuestId) {

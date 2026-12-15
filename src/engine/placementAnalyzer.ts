@@ -1,5 +1,10 @@
 import { COMPONENT_CATALOG } from "@/data/componentCatalog";
 import {
+  computeSafeLedResistance,
+  computeSafeThermalResistance,
+  getActiveSupplyVoltage,
+} from "@/engine/valueGuidance";
+import {
   getHoleNetKey,
   getPinWorldCoords,
   getRotatedDimensions,
@@ -13,6 +18,7 @@ import {
   getComponentBreadboardPinMatches,
   isBreadboardMountableType,
 } from "@/lib/breadboardSeating";
+import { formatOhms } from "@/lib/resistorColors";
 import type {
   CircuitProject,
   PlacedComponent,
@@ -334,6 +340,12 @@ export function analyzePlacementMistakes(
   }
 
   // 6. Electrical placement diagnostics from MNA SafetyChecker
+  const supplyVoltage = getActiveSupplyVoltage(project.components);
+  const existingResistors = project.components.filter(
+    (c) => c.type === "resistor"
+  );
+  let emittedVirtualResistor = false;
+
   for (const diag of simulation.diagnostics) {
     const comp = diag.componentId
       ? project.components.find((c) => c.id === diag.componentId)
@@ -429,57 +441,201 @@ export function analyzePlacementMistakes(
         diagramKind: "power-rail",
       });
     } else if (diag.code === "LED_OVERCURRENT") {
-      const smallRes = project.components.find(
-        (c) => c.type === "resistor" && (c.props.resistance ?? 0) < 150
+      const safeR = computeSafeLedResistance(
+        supplyVoltage,
+        comp?.props.ledColor
       );
+      const safeRText = formatOhms(safeR);
+
+      // Prefer an existing resistor conducting high current or below safeR — NEVER ask to add more if one exists!
+      let targetRes: PlacedComponent | undefined;
+      if (existingResistors.length > 0) {
+        const sorted = [...existingResistors].sort((a, b) => {
+          const curA = simulation.resistorStates[a.id]?.currentMa ?? 0;
+          const curB = simulation.resistorStates[b.id]?.currentMa ?? 0;
+          if (Math.abs(curB - curA) > 1) return curB - curA;
+          return (a.props.resistance ?? 0) - (b.props.resistance ?? 0);
+        });
+        targetRes =
+          sorted.find((r) => (r.props.resistance ?? 0) < safeR) ?? sorted[0];
+      }
+
       let overcurrentGhost: PlacementGhostTarget | undefined;
-      if (smallRes) {
+      let autoFix: PlacementMistake["autoFix"];
+      let howToFix = `Untuk suplai ${supplyVoltage}V, pasang tepat 1 Resistor ${safeRText} secara seri sebelum/sesudah LED.`;
+
+      if (targetRes) {
         const rDef = COMPONENT_CATALOG.resistor;
-        const rDim = getRotatedDimensions(rDef, smallRes.rotation);
-        overcurrentGhost = {
-          componentId: smallRes.id,
-          componentType: "resistor",
-          componentName: smallRes.label || "Resistor",
-          x: smallRes.x,
-          y: smallRes.y,
-          width: rDim.width,
-          height: rDim.height,
-          rotation: smallRes.rotation,
-          fromCenterX: smallRes.x + rDim.width / 2,
-          fromCenterY: smallRes.y + rDim.height / 2,
-          pins: [],
-          hintLabel: "Klik R ini → ubah ke 220 Ω",
-          mode: "rotate",
-        };
-      } else {
+        const rDim = getRotatedDimensions(rDef, targetRes.rotation);
+        const rName = targetRes.label || "Resistor";
+        const currR = targetRes.props.resistance ?? 220;
+        if (currR < safeR) {
+          overcurrentGhost = {
+            componentId: targetRes.id,
+            componentType: "resistor",
+            componentName: rName,
+            x: targetRes.x,
+            y: targetRes.y,
+            width: rDim.width,
+            height: rDim.height,
+            rotation: targetRes.rotation,
+            fromCenterX: targetRes.x + rDim.width / 2,
+            fromCenterY: targetRes.y + rDim.height / 2,
+            pins: [],
+            hintLabel: `Ubah ${rName} → ${safeRText} (${supplyVoltage}V)`,
+            mode: "rotate",
+          };
+          autoFix = {
+            label: `Ubah ${rName} ke ${safeRText}`,
+            updates: [
+              {
+                componentId: targetRes.id,
+                propsPatch: { resistance: safeR },
+              },
+            ],
+          };
+          howToFix = `Nilai ${rName} saat ini (${formatOhms(currR)}) terlalu kecil untuk tegangan ${supplyVoltage}V. Cukup klik ${rName} yang sudah ada lalu ubah nilainya menjadi ${safeRText} (tidak perlu menambah resistor baru).`;
+        } else {
+          // Resistor has enough resistance, so wire likely bypassed it
+          overcurrentGhost = {
+            componentId: targetRes.id,
+            componentType: "resistor",
+            componentName: rName,
+            x: targetRes.x,
+            y: targetRes.y,
+            width: rDim.width,
+            height: rDim.height,
+            rotation: targetRes.rotation,
+            fromCenterX: targetRes.x + rDim.width / 2,
+            fromCenterY: targetRes.y + rDim.height / 2,
+            pins: [],
+            hintLabel: `Pastikan ${rName} tersambung seri`,
+            mode: "rotate",
+          };
+          howToFix = `Resistor ${rName} (${formatOhms(currR)}) sudah ada di papan, tetapi arus LED masih melewati jalur tanpa hambatan. Hubungkan kaki ${rName} secara seri dengan kaki Anoda (+) LED (tidak perlu menambah resistor baru).`;
+        }
+      } else if (!emittedVirtualResistor) {
+        emittedVirtualResistor = true;
         const virtualRes: PlacedComponent = {
           id: "virtual-res-guide",
           type: "resistor",
           x: 0,
           y: 0,
           rotation: 0,
-          label: "Resistor 220Ω",
-          props: { resistance: 220 },
+          label: `Resistor ${safeRText}`,
+          props: { resistance: safeR },
         };
-        overcurrentGhost = computePlacementSuggestion(
+        const suggested = computePlacementSuggestion(
           virtualRes,
           project.components,
           project.wires
         )?.ghostTarget;
+        if (suggested) {
+          overcurrentGhost = {
+            ...suggested,
+            hintLabel: `Tambah 1 Resistor ${safeRText} di sini`,
+          };
+        }
       }
 
       mistakes.push({
-        eventKey: `LED_OVERCURRENT:${diag.componentId ?? "led"}:${posSig}`,
+        eventKey: `LED_OVERCURRENT:${diag.componentId ?? "led"}:${posSig}:${supplyVoltage}:${targetRes?.props.resistance ?? 0}`,
         code: "LED_OVERCURRENT",
         componentId: diag.componentId,
         componentName: compName,
         title: `${compName} Kelebihan Arus (> 25 mA)`,
-        reason:
-          "Arus yang melewati LED melebihi batas aman 25 mA karena belum ada resistor pembatas atau nilai resistor terlalu kecil.",
-        howToFix:
-          "Pasang Resistor 220 Ω – 330 Ω secara seri sebelum/sesudah LED (atau klik Resistor yang ada lalu naikkan nilainya di panel properti).",
+        reason: `Arus melewati ${compName} melebihi batas aman 25 mA pada tegangan suplai ${supplyVoltage}V.`,
+        howToFix,
         ghostTarget: overcurrentGhost,
         diagramKind: "overcurrent",
+        autoFix,
+      });
+    } else if (diag.code === "RESISTOR_OVERHEAT" && comp) {
+      const rState = simulation.resistorStates[comp.id];
+      const currR = comp.props.resistance ?? 220;
+      const safeR = computeSafeThermalResistance(
+        supplyVoltage,
+        currR,
+        rState?.powerWatts ?? 0.3
+      );
+      const safeRText = formatOhms(safeR);
+      const rDim = getRotatedDimensions(
+        COMPONENT_CATALOG.resistor,
+        comp.rotation
+      );
+      mistakes.push({
+        eventKey: `RESISTOR_OVERHEAT:${comp.id}:${currR}:${supplyVoltage}`,
+        code: "RESISTOR_OVERHEAT",
+        componentId: comp.id,
+        componentName: compName,
+        title: `${compName} Kelebihan Panas (> 0.25 W)`,
+        reason: `Disipasi daya pada ${compName} (${formatOhms(currR)}) melebihi batas resistor standar 1/4 W pada suplai ${supplyVoltage}V.`,
+        howToFix: `Ubah nilai ${compName} menjadi ${safeRText} (atau turunkan tegangan suplai), tanpa perlu menambah resistor tambahan.`,
+        ghostTarget: {
+          componentId: comp.id,
+          componentType: "resistor",
+          componentName: compName,
+          x: comp.x,
+          y: comp.y,
+          width: rDim.width,
+          height: rDim.height,
+          rotation: comp.rotation,
+          fromCenterX: comp.x + rDim.width / 2,
+          fromCenterY: comp.y + rDim.height / 2,
+          pins: [],
+          hintLabel: `Ubah ${compName} → ${safeRText}`,
+          mode: "rotate",
+        },
+        diagramKind: "overcurrent",
+        autoFix: {
+          label: `Ubah ${compName} ke ${safeRText}`,
+          updates: [
+            { componentId: comp.id, propsPatch: { resistance: safeR } },
+          ],
+        },
+      });
+    } else if (diag.code === "IC_VOLTAGE_INVALID") {
+      const dcSupply = project.components.find((c) => c.type === "dc-supply");
+      const supplyDim = dcSupply
+        ? getRotatedDimensions(COMPONENT_CATALOG["dc-supply"], dcSupply.rotation)
+        : null;
+      mistakes.push({
+        eventKey: `IC_VOLTAGE_INVALID:${diag.componentId ?? "ic"}:${supplyVoltage}`,
+        code: "IC_VOLTAGE_INVALID",
+        componentId: diag.componentId,
+        componentName: compName,
+        title: `Tegangan VCC ${compName} Tidak Sesuai 5V TTL`,
+        reason: `IC seri 74LS membutuhkan tegangan kerja stabil sekitar 5.0V (4.75V–5.25V), sedangkan tegangan suplai saat ini ${supplyVoltage}V.`,
+        howToFix: dcSupply
+          ? `Ubah tegangan DC Supply dari ${dcSupply.props.voltage ?? 5}V menjadi 5.0V.`
+          : "Gunakan DC Supply 5.0V untuk memberi daya IC 74LS (hindari baterai 9V langsung).",
+        ghostTarget:
+          dcSupply && supplyDim
+            ? {
+                componentId: dcSupply.id,
+                componentType: "dc-supply",
+                componentName: dcSupply.label || "DC Supply",
+                x: dcSupply.x,
+                y: dcSupply.y,
+                width: supplyDim.width,
+                height: supplyDim.height,
+                rotation: dcSupply.rotation,
+                fromCenterX: dcSupply.x + supplyDim.width / 2,
+                fromCenterY: dcSupply.y + supplyDim.height / 2,
+                pins: [],
+                hintLabel: "Atur DC Supply → 5.0 V",
+                mode: "rotate",
+              }
+            : undefined,
+        diagramKind: "overcurrent",
+        autoFix: dcSupply
+          ? {
+              label: "Atur DC Supply ke 5.0 V",
+              updates: [
+                { componentId: dcSupply.id, propsPatch: { voltage: 5 } },
+              ],
+            }
+          : undefined,
       });
     } else if (diag.code === "TTL_PULLDOWN_TOO_HIGH") {
       const largeRes = project.components.find(
@@ -488,8 +644,9 @@ export function analyzePlacementMistakes(
       const rDim = largeRes
         ? getRotatedDimensions(COMPONENT_CATALOG.resistor, largeRes.rotation)
         : null;
+      const rName = largeRes?.label || "Resistor Pull-down";
       mistakes.push({
-        eventKey: `TTL_PULLDOWN_TOO_HIGH:${diag.componentId ?? "ic"}:w${project.wires.length}`,
+        eventKey: `TTL_PULLDOWN_TOO_HIGH:${diag.componentId ?? "ic"}:w${project.wires.length}:${largeRes?.props.resistance ?? 0}`,
         code: "TTL_PULLDOWN_TOO_HIGH",
         componentId: diag.componentId,
         componentName: compName,
@@ -497,13 +654,13 @@ export function analyzePlacementMistakes(
         reason:
           "Resistor pull-down ≥ 4.7 kΩ membuat tegangan input TTL tertahan di atas 0.8V sehingga tidak pernah terbaca LOW (0).",
         howToFix:
-          "Klik resistor pull-down tersebut dan ubah nilainya menjadi 470 Ω atau 1 kΩ (≤ 1 kΩ).",
+          "Klik resistor pull-down tersebut dan ubah nilainya menjadi 1 kΩ (≤ 1 kΩ), tanpa menambah resistor baru.",
         ghostTarget:
           largeRes && rDim
             ? {
                 componentId: largeRes.id,
                 componentType: "resistor",
-                componentName: largeRes.label || "Resistor",
+                componentName: rName,
                 x: largeRes.x,
                 y: largeRes.y,
                 width: rDim.width,
@@ -512,11 +669,172 @@ export function analyzePlacementMistakes(
                 fromCenterX: largeRes.x + rDim.width / 2,
                 fromCenterY: largeRes.y + rDim.height / 2,
                 pins: [],
-                hintLabel: "Klik R ini → ubah ≤ 1 kΩ",
+                hintLabel: `Ubah ${rName} → 1 kΩ`,
                 mode: "rotate",
               }
             : undefined,
         diagramKind: "overcurrent",
+        autoFix: largeRes
+          ? {
+              label: `Ubah ${rName} ke 1 kΩ`,
+              updates: [
+                { componentId: largeRes.id, propsPatch: { resistance: 1000 } },
+              ],
+            }
+          : undefined,
+      });
+    }
+  }
+
+  // 7. General Supply Voltage & Component Value Mismatch across all chapters (Bab 1–4)
+  const dcSupply = project.components.find(
+    (c) => c.type === "dc-supply" && c.props.enabled !== false
+  );
+  if (simulation.activeSupplyOn && dcSupply) {
+    const supplyV = dcSupply.props.voltage ?? 5;
+    const supplyDim = getRotatedDimensions(
+      COMPONENT_CATALOG["dc-supply"],
+      dcSupply.rotation
+    );
+    const hasIc = project.components.some((c) => c.type.startsWith("ic-74ls"));
+    const alreadyHasIcVoltage = mistakes.some(
+      (m) => m.code === "IC_VOLTAGE_INVALID"
+    );
+
+    if (hasIc && !alreadyHasIcVoltage && (supplyV < 4.75 || supplyV > 5.25)) {
+      mistakes.push({
+        eventKey: `SUPPLY_VOLTAGE_MISMATCH:ic:${supplyV}`,
+        code: "SUPPLY_VOLTAGE_MISMATCH",
+        componentId: dcSupply.id,
+        componentName: "DC Supply",
+        title: `Tegangan DC Supply (${supplyV}V) Tidak Cocok untuk IC 74LS`,
+        reason:
+          "Rangkaian logika TTL 74LS dirancang khusus untuk bekerja pada tegangan 5.0V (rentang aman 4.75V–5.25V).",
+        howToFix: "Atur tegangan DC Supply menjadi 5.0V.",
+        ghostTarget: {
+          componentId: dcSupply.id,
+          componentType: "dc-supply",
+          componentName: dcSupply.label || "DC Supply",
+          x: dcSupply.x,
+          y: dcSupply.y,
+          width: supplyDim.width,
+          height: supplyDim.height,
+          rotation: dcSupply.rotation,
+          fromCenterX: dcSupply.x + supplyDim.width / 2,
+          fromCenterY: dcSupply.y + supplyDim.height / 2,
+          pins: [],
+          hintLabel: "Atur DC Supply → 5.0 V",
+          mode: "rotate",
+        },
+        diagramKind: "overcurrent",
+        autoFix: {
+          label: "Atur DC Supply ke 5.0 V",
+          updates: [{ componentId: dcSupply.id, propsPatch: { voltage: 5 } }],
+        },
+      });
+    }
+
+    const hasLoadRequiringVoltage = project.components.some(
+      (c) =>
+        c.type === "led" ||
+        c.type === "rgb-led" ||
+        c.type === "buzzer" ||
+        c.type === "servo-sg90"
+    );
+    if (hasLoadRequiringVoltage && supplyV < 2.5) {
+      const fixUpdates: NonNullable<PlacementMistake["autoFix"]>["updates"] = [
+        { componentId: dcSupply.id, propsPatch: { voltage: 5 } },
+      ];
+      for (const r of existingResistors) {
+        if ((r.props.resistance ?? 0) < 220) {
+          fixUpdates.push({
+            componentId: r.id,
+            propsPatch: { resistance: 220 },
+          });
+        }
+      }
+      mistakes.push({
+        eventKey: `SUPPLY_VOLTAGE_MISMATCH:low:${supplyV}`,
+        code: "SUPPLY_VOLTAGE_MISMATCH",
+        componentId: dcSupply.id,
+        componentName: "DC Supply",
+        title: `Tegangan Suplai (${supplyV}V) Terlalu Rendah`,
+        reason: `Tegangan ${supplyV}V belum cukup melewati tegangan maju LED/Buzzer/beban (minimal ~2.5V–5V).`,
+        howToFix:
+          "Naikkan tegangan DC Supply ke 5.0V agar LED/Buzzer dapat menyala normal.",
+        ghostTarget: {
+          componentId: dcSupply.id,
+          componentType: "dc-supply",
+          componentName: dcSupply.label || "DC Supply",
+          x: dcSupply.x,
+          y: dcSupply.y,
+          width: supplyDim.width,
+          height: supplyDim.height,
+          rotation: dcSupply.rotation,
+          fromCenterX: dcSupply.x + supplyDim.width / 2,
+          fromCenterY: dcSupply.y + supplyDim.height / 2,
+          pins: [],
+          hintLabel: "Naikkan DC Supply → 5.0 V",
+          mode: "rotate",
+        },
+        diagramKind: "overcurrent",
+        autoFix: {
+          label: "Atur DC Supply ke 5.0 V",
+          updates: fixUpdates,
+        },
+      });
+    }
+  }
+
+  // Potentiometer resistance too large when paired with active buzzer (e.g. 10k/100k weakens buzzer current)
+  if (simulation.activeSupplyOn) {
+    const buzzer = project.components.find((c) => c.type === "buzzer");
+    const largePot = project.components.find(
+      (c) => c.type === "potentiometer" && (c.props.resistance ?? 1000) > 2000
+    );
+    const buzzerState = buzzer ? simulation.buzzerStates[buzzer.id] : undefined;
+    if (
+      buzzer &&
+      largePot &&
+      buzzerState &&
+      !buzzerState.active &&
+      supplyVoltage >= 4.5
+    ) {
+      const potDim = getRotatedDimensions(
+        COMPONENT_CATALOG.potentiometer,
+        largePot.rotation
+      );
+      mistakes.push({
+        eventKey: `SUPPLY_VOLTAGE_MISMATCH:pot-buzzer:${largePot.id}:${largePot.props.resistance ?? 0}`,
+        code: "SUPPLY_VOLTAGE_MISMATCH",
+        componentId: largePot.id,
+        componentName: largePot.label || "Potensiometer",
+        title: "Nilai Potensiometer Terlalu Besar untuk Buzzer",
+        reason: `Potensiometer ${formatOhms(largePot.props.resistance ?? 10000)} membuat impedansi pembagi tegangan terlalu tinggi sehingga arus menuju Buzzer turun di bawah ambang aktif.`,
+        howToFix:
+          "Ubah nilai total Potensiometer ke 1 kΩ agar Buzzer mendapat arus dan tegangan yang cukup saat wiper diputar.",
+        ghostTarget: {
+          componentId: largePot.id,
+          componentType: "potentiometer",
+          componentName: largePot.label || "Potensiometer",
+          x: largePot.x,
+          y: largePot.y,
+          width: potDim.width,
+          height: potDim.height,
+          rotation: largePot.rotation,
+          fromCenterX: largePot.x + potDim.width / 2,
+          fromCenterY: largePot.y + potDim.height / 2,
+          pins: [],
+          hintLabel: "Ubah Potensio → 1 kΩ",
+          mode: "rotate",
+        },
+        diagramKind: "overcurrent",
+        autoFix: {
+          label: "Ubah Potensio ke 1 kΩ",
+          updates: [
+            { componentId: largePot.id, propsPatch: { resistance: 1000 } },
+          ],
+        },
       });
     }
   }

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { motion } from "motion/react";
 import { useTheme } from "next-themes";
 import {
@@ -19,7 +20,18 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { McuCodeEditor } from "@/components/layout/McuCodeEditor";
+const McuCodeEditor = dynamic(
+  () =>
+    import("@/components/layout/McuCodeEditor").then((m) => m.McuCodeEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full items-center justify-center font-mono text-xs text-[#5F6368] dark:text-[#9AA0A6]">
+        Memuat Code Editor...
+      </div>
+    ),
+  }
+);
 import {
   getDefaultTemplate,
   getTemplatesForBoard,
@@ -100,6 +112,13 @@ export function McuCodeDrawer() {
   } | null>(null);
   const [panelHeight, setPanelHeight] = useState(195);
   const [isResizingWidth, setIsResizingWidth] = useState(false);
+  const [hasOpenedOnce, setHasOpenedOnce] = useState(codeDrawerOpen);
+
+  useEffect(() => {
+    if (codeDrawerOpen && !hasOpenedOnce) {
+      queueMicrotask(() => setHasOpenedOnce(true));
+    }
+  }, [codeDrawerOpen, hasOpenedOnce]);
 
   const runnerRef = useRef<McuExecutionRunner | null>(null);
   const preRunSnapshotRef = useRef<{
@@ -768,16 +787,18 @@ export function McuCodeDrawer() {
           </div>
         )}
 
-        {/* CodeMirror 6 Editor Surface */}
+        {/* CodeMirror 6 Editor Surface (lazy-mounted on first open) */}
         <div className="min-h-0 flex-1 overflow-hidden">
-          <McuCodeEditor
-            value={activeCode}
-            onChange={updateActiveCode}
-            isDark={isDark}
-            errorLine={firstErrorLine}
-            focusLineRequest={focusLineRequest}
-            readOnly={isRunning}
-          />
+          {hasOpenedOnce && (
+            <McuCodeEditor
+              value={activeCode}
+              onChange={updateActiveCode}
+              isDark={isDark}
+              errorLine={firstErrorLine}
+              focusLineRequest={focusLineRequest}
+              readOnly={isRunning}
+            />
+          )}
         </div>
 
         {/* Bottom Panel Height Drag Handle */}

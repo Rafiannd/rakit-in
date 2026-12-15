@@ -30,12 +30,11 @@ interface LightBurst {
 
 const SPOTLIGHT_HALF = 42;
 const BURST_LIFETIME_MS = 520;
-const MAX_BURSTS = 8;
+const MAX_BURSTS = 6;
 
 /**
- * Global pointer-events-none spotlight updated synchronously via direct
- * GPU `translate3d(...)` transforms on pointermove/pointerrawupdate (0 frame lag),
- * paired with Google-palette light bursts on click & touch input.
+ * Global pointer-events-none spotlight updated on VSync (`requestAnimationFrame`) via direct
+ * GPU `translate3d(...)` transforms (smooth & lightweight), paired with Google-palette light bursts.
  */
 export function PointerGlowOverlay() {
   const mounted = useIsClient();
@@ -47,6 +46,8 @@ export function PointerGlowOverlay() {
 
   const spotlightRef = useRef<HTMLDivElement | null>(null);
   const spotlightVisibleRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingPosRef = useRef<{ x: number; y: number } | null>(null);
   const burstIdRef = useRef(0);
   const colorIdxRef = useRef(0);
   const cleanupTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
@@ -55,13 +56,22 @@ export function PointerGlowOverlay() {
   useEffect(() => {
     if (!mounted || prefersReducedMotion) return;
 
-    const moveSpotlight = (clientX: number, clientY: number) => {
+    const flushSpotlight = () => {
+      rafIdRef.current = null;
+      const pos = pendingPosRef.current;
       const el = spotlightRef.current;
-      if (!el) return;
-      el.style.transform = `translate3d(${clientX - SPOTLIGHT_HALF}px, ${clientY - SPOTLIGHT_HALF}px, 0)`;
+      if (!pos || !el) return;
+      el.style.transform = `translate3d(${pos.x - SPOTLIGHT_HALF}px, ${pos.y - SPOTLIGHT_HALF}px, 0)`;
       if (!spotlightVisibleRef.current) {
         spotlightVisibleRef.current = true;
         el.style.opacity = "1";
+      }
+    };
+
+    const moveSpotlight = (clientX: number, clientY: number) => {
+      pendingPosRef.current = { x: clientX, y: clientY };
+      if (rafIdRef.current === null) {
+        rafIdRef.current = window.requestAnimationFrame(flushSpotlight);
       }
     };
 
@@ -125,9 +135,6 @@ export function PointerGlowOverlay() {
 
     const timers = cleanupTimersRef.current;
 
-    window.addEventListener("pointerrawupdate", handlePointerMove as EventListener, {
-      passive: true,
-    });
     window.addEventListener("pointermove", handlePointerMove, { passive: true });
     window.addEventListener("pointerdown", handlePointerDown, { passive: true });
     window.addEventListener("pointerup", handlePointerUpOrCancel, {
@@ -143,10 +150,10 @@ export function PointerGlowOverlay() {
     );
 
     return () => {
-      window.removeEventListener(
-        "pointerrawupdate",
-        handlePointerMove as EventListener
-      );
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("pointerup", handlePointerUpOrCancel);
@@ -175,6 +182,7 @@ export function PointerGlowOverlay() {
     <div
       aria-hidden="true"
       data-pointer-glow="active"
+      style={{ contain: "layout style paint" }}
       className="pointer-events-none fixed inset-0 z-50 overflow-hidden select-none"
     >
       {/* True Zero-Delay Hardware-Composited Spotlight (no React state or CSS transition on transform) */}

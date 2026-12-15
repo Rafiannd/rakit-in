@@ -32,8 +32,17 @@ interface ComponentSvgProps {
   snapPulseToken?: number;
   colorblindMode?: ColorblindMode;
   pendingWireStart: WireAnchor | null;
-  onSelectAndDragStart: (e: React.PointerEvent<SVGGElement>) => void;
-  onPinClick: (e: React.MouseEvent | React.PointerEvent, pinId: string) => void;
+  onSelectAndDragStart: (
+    compId: string,
+    origX: number,
+    origY: number,
+    e: React.PointerEvent<SVGGElement>
+  ) => void;
+  onPinClick: (
+    compId: string,
+    pinId: string,
+    e: React.MouseEvent | React.PointerEvent
+  ) => void;
   onPinHover: (
     info: { title: string; detail: string; x: number; y: number } | null
   ) => void;
@@ -524,55 +533,114 @@ export const ComponentSvg = React.memo(function ComponentSvg({
         const isClosed = Boolean(component.props.isClosed);
         return (
           <g>
-            {/* Wokwi Slide Switch: body selects/drags, top handle toggles ON/OFF */}
-            <g transform="translate(6.6, -2) scale(5.9)">
-              <defs>
-                <radialGradient
-                  id={`sw-bg-${uid}`}
-                  cx="4.25"
-                  cy="3.8"
-                  r="4.5"
-                  gradientUnits="userSpaceOnUse"
-                >
-                  <stop stopColor="#808080" offset="0" />
-                  <stop stopColor="#b5b5b5" offset="1" />
-                </radialGradient>
-              </defs>
-              {/* Metal pins */}
-              <g fill="#9ca3af">
-                <rect x={1.34} y={4.5} width={0.5} height={1.45} rx={0.2} />
-                <rect x={6.75} y={4.5} width={0.5} height={1.45} rx={0.2} />
-              </g>
-              {/* Metallic switch housing (drag/select target) */}
-              <rect
-                x={0}
-                y={2.06}
-                width={8.5}
-                height={2.9}
-                rx={0.25}
-                fill={`url(#sw-bg-${uid})`}
-                stroke={isSelected ? "#2563EB" : "none"}
-                strokeWidth={isSelected ? 0.35 : 0}
-              />
-              <rect x={0.05} y={4.35} width={1.4} height={0.6} fill="#1e293b" />
-              <rect x={7.05} y={4.35} width={1.4} height={0.6} fill="#1e293b" />
-              <rect x={2.6} y={4.35} width={3.3} height={0.6} fill="#1e293b" />
+            {/* Top-Down SPST Slide Switch: body & knob directly toggle ON/OFF on click in workspace */}
+            {/* Metallic solder terminal pads aligned directly beneath p1 (16, 32) & p2 (48, 32) */}
+            <rect x={11} y={28} width={10} height={11} rx={2.5} fill="#94A3B8" stroke="#64748B" strokeWidth={0.9} />
+            <rect x={43} y={28} width={10} height={11} rx={2.5} fill="#94A3B8" stroke="#64748B" strokeWidth={0.9} />
 
-              {/* Actuator handle + hit zone (short click toggles ON/OFF; drag >5px moves) */}
-              <g data-actuator="slide-handle" className="cursor-pointer">
-                <rect x={2.2} y={-0.3} width={4.6} height={2.5} fill="transparent" />
-                <path
-                  transform={`translate(${isClosed ? 2.0 : 0}, 0)`}
-                  d="m2.74 0.128 0.145-0.128 0.177 0.0725 0.174-0.0725 0.151 0.0725 0.154-0.0725 0.151 0.0725 0.128-0.0725 0.134 0.0725 0.123-0.0725 0.145 0.128 2e-5 2h-1.48z"
-                  fill={isClosed ? "#16A34A" : "#334155"}
+            <g data-actuator="slide-handle" className="cursor-pointer">
+              {/* Top-down outer switch housing */}
+              <rect
+                x={6}
+                y={4}
+                width={52}
+                height={34}
+                rx={7}
+                fill="#475569"
+                stroke={isSelected ? "#2563EB" : "#1E293B"}
+                strokeWidth={isSelected ? 2.2 : 1.3}
+              />
+              {/* Inner brushed top bezel */}
+              <rect
+                x={9}
+                y={7}
+                width={46}
+                height={28}
+                rx={5}
+                fill="#CBD5E1"
+                stroke="#94A3B8"
+                strokeWidth={0.8}
+              />
+              {/* Screw rivets at corners for clear top-down look */}
+              <circle cx={12.5} cy={10.5} r={1.2} fill="#64748B" />
+              <circle cx={51.5} cy={10.5} r={1.2} fill="#64748B" />
+              <circle cx={12.5} cy={31.5} r={1.2} fill="#64748B" />
+              <circle cx={51.5} cy={31.5} r={1.2} fill="#64748B" />
+
+              {/* Recessed top-down slider track */}
+              <rect
+                x={14}
+                y={13}
+                width={36}
+                height={16}
+                rx={8}
+                fill={isClosed ? "#15803D" : "#334155"}
+                stroke="#0F172A"
+                strokeWidth={1.1}
+                style={{ transition: "fill 180ms ease" }}
+              />
+              {/* Subtle O / I engravings inside track */}
+              <text
+                x={21}
+                y={23.8}
+                textAnchor="middle"
+                fontSize={7.5}
+                fontFamily="monospace"
+                fontWeight="bold"
+                fill="#E2E8F0"
+                fillOpacity={0.75}
+              >
+                O
+              </text>
+              <text
+                x={43}
+                y={23.8}
+                textAnchor="middle"
+                fontSize={7.5}
+                fontFamily="monospace"
+                fontWeight="bold"
+                fill="#DCFCE7"
+                fillOpacity={0.85}
+              >
+                I
+              </text>
+
+              {/* Smoothly sliding top-down tactile knob */}
+              <motion.g
+                initial={false}
+                animate={{ x: isClosed ? 18 : 0 }}
+                transition={SNAPPY_SPRING}
+              >
+                <rect
+                  x={16}
+                  y={15}
+                  width={14}
+                  height={12}
+                  rx={6}
+                  fill="#F8FAFC"
+                  stroke="#0F172A"
+                  strokeWidth={1.1}
                 />
-              </g>
+                {/* Top-down grip ridges */}
+                <line x1={20.5} y1={18} x2={20.5} y2={24} stroke="#94A3B8" strokeWidth={1.1} strokeLinecap="round" />
+                <line x1={23} y1={18} x2={23} y2={24} stroke="#94A3B8" strokeWidth={1.1} strokeLinecap="round" />
+                <line x1={25.5} y1={18} x2={25.5} y2={24} stroke="#94A3B8" strokeWidth={1.1} strokeLinecap="round" />
+                <circle
+                  cx={23}
+                  cy={21}
+                  r={1.8}
+                  fill={isClosed ? "#22C55E" : "#64748B"}
+                  style={{ transition: "fill 180ms ease" }}
+                />
+              </motion.g>
             </g>
+
             <text
               x={32}
-              y={44}
+              y={46}
               textAnchor="middle"
-              fontSize={8}
+              fontSize={7.5}
+              fontFamily="monospace"
               fontWeight="bold"
               fill={isClosed ? "#16A34A" : "#64748B"}
             >
@@ -1185,7 +1253,7 @@ export const ComponentSvg = React.memo(function ComponentSvg({
           <g>
             {/* Arduino Teal PCB Body */}
             <path
-              d="M14 6 H224 L236 18 V152 L226 162 H14 C8 162 6 158 6 152 V14 C6 8 10 6 14 6 Z"
+              d="M14 6 H224 L236 18 V144 L226 154 H14 C8 154 6 150 6 144 V14 C6 8 10 6 14 6 Z"
               fill="#00878F"
               stroke={isSelected ? "#FEF08A" : "#005E63"}
               strokeWidth={isSelected ? 2.5 : 1.5}
@@ -1194,20 +1262,20 @@ export const ComponentSvg = React.memo(function ComponentSvg({
             <rect x={-2} y={24} width={34} height={42} rx={3} fill="#CBD5E1" stroke="#64748B" strokeWidth={1.2} />
             <rect x={2} y={31} width={22} height={28} rx={2} fill="#94A3B8" />
             {/* DC Barrel Power Jack */}
-            <rect x={0} y={108} width={36} height={36} rx={3} fill="#1E293B" stroke="#0F172A" strokeWidth={1.2} />
-            <circle cx={12} cy={126} r={7} fill="#0F172A" stroke="#475569" strokeWidth={1.2} />
+            <rect x={0} y={102} width={36} height={36} rx={3} fill="#1E293B" stroke="#0F172A" strokeWidth={1.2} />
+            <circle cx={12} cy={120} r={7} fill="#0F172A" stroke="#475569" strokeWidth={1.2} />
             {/* ATmega328P DIP Chip */}
-            <rect x={102} y={96} width={96} height={28} rx={3} fill="#1E293B" stroke="#334155" strokeWidth={1} />
-            <text x={150} y={113} textAnchor="middle" fontSize={7.5} fontFamily="monospace" fontWeight="bold" fill="#94A3B8">
+            <rect x={102} y={90} width={96} height={28} rx={3} fill="#1E293B" stroke="#334155" strokeWidth={1} />
+            <text x={150} y={107} textAnchor="middle" fontSize={7.5} fontFamily="monospace" fontWeight="bold" fill="#94A3B8">
               ATMEGA328P
             </text>
             {/* Voltage Regulator & Crystal */}
-            <rect x={54} y={112} width={20} height={18} rx={2} fill="#1E293B" />
+            <rect x={54} y={106} width={20} height={18} rx={2} fill="#1E293B" />
             <rect x={54} y={62} width={24} height={10} rx={4} fill="#E2E8F0" stroke="#94A3B8" strokeWidth={0.8} />
             {/* Header strips */}
             <rect x={56} y={9} width={176} height={14} rx={2} fill="#1E293B" />
-            <rect x={72} y={145} width={48} height={14} rx={2} fill="#1E293B" />
-            <rect x={152} y={145} width={64} height={14} rx={2} fill="#1E293B" />
+            <rect x={72} y={137} width={48} height={14} rx={2} fill="#1E293B" />
+            <rect x={152} y={137} width={64} height={14} rx={2} fill="#1E293B" />
 
             {topHeaders.map((h) => (
               <text key={h.x} x={h.x} y={33} textAnchor="middle" fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">
@@ -1215,19 +1283,19 @@ export const ComponentSvg = React.memo(function ComponentSvg({
               </text>
             ))}
             {botHeaders.map((h) => (
-              <text key={h.x} x={h.x} y={141} textAnchor="middle" fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">
+              <text key={h.x} x={h.x} y={133} textAnchor="middle" fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">
                 {h.label}
               </text>
             ))}
 
             {/* Board Title + Clickable Power Toggle Pill */}
-            <text x={138} y={56} textAnchor="middle" fontSize={11} fontFamily="monospace" fontWeight="bold" fill="#FFFFFF" letterSpacing="0.06em">
+            <text x={132} y={64} textAnchor="middle" fontSize={10.5} fontFamily="monospace" fontWeight="bold" fill="#FFFFFF" letterSpacing="0.06em">
               ARDUINO UNO R3
             </text>
             <g data-actuator="supply-power" className="cursor-pointer">
               <rect
                 x={190}
-                y={45}
+                y={48}
                 width={38}
                 height={17}
                 rx={8.5}
@@ -1236,16 +1304,16 @@ export const ComponentSvg = React.memo(function ComponentSvg({
                 strokeOpacity={0.5}
                 strokeWidth={1}
               />
-              <text x={209} y={56.5} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#FFFFFF">
+              <text x={209} y={59.5} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#FFFFFF">
                 {powered ? "USB ON" : "OFF"}
               </text>
             </g>
 
             {/* Onboard ON & L (D13) LEDs */}
-            <circle cx={196} cy={76} r={3.5} fill={powered ? "#4ADE80" : "#14532D"} />
-            <text x={204} y={78.5} fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">ON</text>
-            <circle cx={96} cy={46} r={3.5} fill={d13High ? "#FBBF24" : "#451A03"} />
-            <text x={103} y={48.5} fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">L</text>
+            <circle cx={196} cy={78} r={3.5} fill={powered ? "#4ADE80" : "#14532D"} />
+            <text x={204} y={80.5} fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">ON</text>
+            <circle cx={84} cy={46} r={3.5} fill={d13High ? "#FBBF24" : "#451A03"} />
+            <text x={92} y={48.5} fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">L</text>
           </g>
         );
       }
@@ -1667,7 +1735,7 @@ export const ComponentSvg = React.memo(function ComponentSvg({
   return (
     <g
       transform={`translate(${component.x}, ${component.y})`}
-      onPointerDown={onSelectAndDragStart}
+      onPointerDown={(e) => onSelectAndDragStart(component.id, component.x, component.y, e)}
       className="group cursor-grab active:cursor-grabbing"
     >
       <motion.g
@@ -1748,7 +1816,7 @@ export const ComponentSvg = React.memo(function ComponentSvg({
               key={pin.id}
               onPointerDown={(e) => {
                 e.stopPropagation();
-                onPinClick(e, pin.id);
+                onPinClick(component.id, pin.id, e);
               }}
               onPointerEnter={() => {
                 if (component.type.startsWith("ic-74ls") || pin.description) {

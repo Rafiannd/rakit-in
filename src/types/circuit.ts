@@ -142,6 +142,7 @@ export interface CanvasNote {
   id: string;
   x: number;
   y: number;
+  title?: string;
   text: string;
   color: NoteColor;
 }

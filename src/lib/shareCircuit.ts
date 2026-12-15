@@ -96,6 +96,7 @@ function isValidNote(item: unknown): item is CanvasNote {
     Number.isFinite(n.x) &&
     typeof n.y === "number" &&
     Number.isFinite(n.y) &&
+    (n.title === undefined || typeof n.title === "string") &&
     typeof n.text === "string" &&
     typeof n.color === "string" &&
     VALID_NOTE_COLORS.has(n.color as NoteColor)
@@ -122,6 +123,7 @@ export function encodeCircuitToHash(project: CircuitProject): string {
   if (project.notes && project.notes.length > 0) {
     payload.nt = project.notes.map((note) => ({
       ...note,
+      ...(note.title !== undefined ? { title: note.title.slice(0, 48) } : {}),
       text: note.text.slice(0, 240),
     }));
   }
@@ -153,6 +155,7 @@ export function decodeCircuitFromHash(hash: string): CircuitProject | null {
     const notes: CanvasNote[] | undefined = Array.isArray(parsed.nt)
       ? parsed.nt.filter(isValidNote).map((note) => ({
           ...note,
+          ...(note.title !== undefined ? { title: note.title.slice(0, 48) } : {}),
           text: note.text.slice(0, 240),
         }))
       : undefined;
