@@ -14,11 +14,23 @@ import {
 } from "@/lib/breadboardMath";
 import type { PlacedComponent } from "@/types/circuit";
 
+export interface PoweredRailsState {
+  tpL: boolean;
+  tpR: boolean;
+  tmL: boolean;
+  tmR: boolean;
+  bpL: boolean;
+  bpR: boolean;
+  bmL: boolean;
+  bmR: boolean;
+}
+
 interface BreadboardSvgProps {
   component: PlacedComponent;
   xrayMode: boolean;
   locked?: boolean;
   isSelected: boolean;
+  poweredRails?: PoweredRailsState;
   onPointerDown: (e: React.PointerEvent<SVGGElement>) => void;
 }
 
@@ -30,6 +42,7 @@ export const BreadboardSvg = React.memo(function BreadboardSvg({
   xrayMode,
   locked = false,
   isSelected,
+  poweredRails,
   onPointerDown,
 }: BreadboardSvgProps) {
   const is830 = component.type === "breadboard-830";
@@ -130,20 +143,216 @@ export const BreadboardSvg = React.memo(function BreadboardSvg({
         </g>
       )}
 
-      {/* 4 Power rail lines (split at column 30 when splitPowerRail is active) */}
+      {/* 4 Power rail lines (with energized soft glow when carrying live power or GND) */}
       {splitRail ? (
         <>
-          <line x1={colStartX} y1={yTopPlusLine} x2={midSplitLeftEnd} y2={yTopPlusLine} stroke="#DC2626" strokeWidth={2} />
-          <line x1={midSplitRightStart} y1={yTopPlusLine} x2={colEndX - 16} y2={yTopPlusLine} stroke="#DC2626" strokeWidth={2} />
+          {poweredRails?.tpL && (
+            <line
+              x1={colStartX}
+              y1={yTopPlusLine}
+              x2={midSplitLeftEnd}
+              y2={yTopPlusLine}
+              stroke="#EF4444"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="tpL"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={colStartX}
+            y1={yTopPlusLine}
+            x2={midSplitLeftEnd}
+            y2={yTopPlusLine}
+            stroke={poweredRails?.tpL ? "#EF4444" : "#DC2626"}
+            strokeWidth={poweredRails?.tpL ? 3 : 2}
+            strokeLinecap="round"
+          />
 
-          <line x1={colStartX} y1={yTopMinusLine} x2={midSplitLeftEnd} y2={yTopMinusLine} stroke="#2563EB" strokeWidth={2} />
-          <line x1={midSplitRightStart} y1={yTopMinusLine} x2={colEndX - 16} y2={yTopMinusLine} stroke="#2563EB" strokeWidth={2} />
+          {poweredRails?.tpR && (
+            <line
+              x1={midSplitRightStart}
+              y1={yTopPlusLine}
+              x2={colEndX - 16}
+              y2={yTopPlusLine}
+              stroke="#EF4444"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="tpR"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={midSplitRightStart}
+            y1={yTopPlusLine}
+            x2={colEndX - 16}
+            y2={yTopPlusLine}
+            stroke={poweredRails?.tpR ? "#EF4444" : "#DC2626"}
+            strokeWidth={poweredRails?.tpR ? 3 : 2}
+            strokeLinecap="round"
+          />
 
-          <line x1={colStartX} y1={yBotPlusLine} x2={midSplitLeftEnd} y2={yBotPlusLine} stroke="#DC2626" strokeWidth={2} />
-          <line x1={midSplitRightStart} y1={yBotPlusLine} x2={colEndX - 16} y2={yBotPlusLine} stroke="#DC2626" strokeWidth={2} />
+          {poweredRails?.tmL && (
+            <line
+              x1={colStartX}
+              y1={yTopMinusLine}
+              x2={midSplitLeftEnd}
+              y2={yTopMinusLine}
+              stroke="#3B82F6"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="tmL"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={colStartX}
+            y1={yTopMinusLine}
+            x2={midSplitLeftEnd}
+            y2={yTopMinusLine}
+            stroke={poweredRails?.tmL ? "#3B82F6" : "#2563EB"}
+            strokeWidth={poweredRails?.tmL ? 3 : 2}
+            strokeLinecap="round"
+          />
 
-          <line x1={colStartX} y1={yBotMinusLine} x2={midSplitLeftEnd} y2={yBotMinusLine} stroke="#2563EB" strokeWidth={2} />
-          <line x1={midSplitRightStart} y1={yBotMinusLine} x2={colEndX - 16} y2={yBotMinusLine} stroke="#2563EB" strokeWidth={2} />
+          {poweredRails?.tmR && (
+            <line
+              x1={midSplitRightStart}
+              y1={yTopMinusLine}
+              x2={colEndX - 16}
+              y2={yTopMinusLine}
+              stroke="#3B82F6"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="tmR"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={midSplitRightStart}
+            y1={yTopMinusLine}
+            x2={colEndX - 16}
+            y2={yTopMinusLine}
+            stroke={poweredRails?.tmR ? "#3B82F6" : "#2563EB"}
+            strokeWidth={poweredRails?.tmR ? 3 : 2}
+            strokeLinecap="round"
+          />
+
+          {poweredRails?.bpL && (
+            <line
+              x1={colStartX}
+              y1={yBotPlusLine}
+              x2={midSplitLeftEnd}
+              y2={yBotPlusLine}
+              stroke="#EF4444"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="bpL"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={colStartX}
+            y1={yBotPlusLine}
+            x2={midSplitLeftEnd}
+            y2={yBotPlusLine}
+            stroke={poweredRails?.bpL ? "#EF4444" : "#DC2626"}
+            strokeWidth={poweredRails?.bpL ? 3 : 2}
+            strokeLinecap="round"
+          />
+
+          {poweredRails?.bpR && (
+            <line
+              x1={midSplitRightStart}
+              y1={yBotPlusLine}
+              x2={colEndX - 16}
+              y2={yBotPlusLine}
+              stroke="#EF4444"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="bpR"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={midSplitRightStart}
+            y1={yBotPlusLine}
+            x2={colEndX - 16}
+            y2={yBotPlusLine}
+            stroke={poweredRails?.bpR ? "#EF4444" : "#DC2626"}
+            strokeWidth={poweredRails?.bpR ? 3 : 2}
+            strokeLinecap="round"
+          />
+
+          {poweredRails?.bmL && (
+            <line
+              x1={colStartX}
+              y1={yBotMinusLine}
+              x2={midSplitLeftEnd}
+              y2={yBotMinusLine}
+              stroke="#3B82F6"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="bmL"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={colStartX}
+            y1={yBotMinusLine}
+            x2={midSplitLeftEnd}
+            y2={yBotMinusLine}
+            stroke={poweredRails?.bmL ? "#3B82F6" : "#2563EB"}
+            strokeWidth={poweredRails?.bmL ? 3 : 2}
+            strokeLinecap="round"
+          />
+
+          {poweredRails?.bmR && (
+            <line
+              x1={midSplitRightStart}
+              y1={yBotMinusLine}
+              x2={colEndX - 16}
+              y2={yBotMinusLine}
+              stroke="#3B82F6"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="bmR"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={midSplitRightStart}
+            y1={yBotMinusLine}
+            x2={colEndX - 16}
+            y2={yBotMinusLine}
+            stroke={poweredRails?.bmR ? "#3B82F6" : "#2563EB"}
+            strokeWidth={poweredRails?.bmR ? 3 : 2}
+            strokeLinecap="round"
+          />
 
           <text
             x={(midSplitLeftEnd + midSplitRightStart) / 2}
@@ -168,10 +377,109 @@ export const BreadboardSvg = React.memo(function BreadboardSvg({
         </>
       ) : (
         <>
-          <line x1={colStartX} y1={yTopPlusLine} x2={colEndX} y2={yTopPlusLine} stroke="#DC2626" strokeWidth={2} />
-          <line x1={colStartX} y1={yTopMinusLine} x2={colEndX} y2={yTopMinusLine} stroke="#2563EB" strokeWidth={2} />
-          <line x1={colStartX} y1={yBotPlusLine} x2={colEndX} y2={yBotPlusLine} stroke="#DC2626" strokeWidth={2} />
-          <line x1={colStartX} y1={yBotMinusLine} x2={colEndX} y2={yBotMinusLine} stroke="#2563EB" strokeWidth={2} />
+          {(poweredRails?.tpL || poweredRails?.tpR) && (
+            <line
+              x1={colStartX}
+              y1={yTopPlusLine}
+              x2={colEndX}
+              y2={yTopPlusLine}
+              stroke="#EF4444"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="tp"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={colStartX}
+            y1={yTopPlusLine}
+            x2={colEndX}
+            y2={yTopPlusLine}
+            stroke={poweredRails?.tpL || poweredRails?.tpR ? "#EF4444" : "#DC2626"}
+            strokeWidth={poweredRails?.tpL || poweredRails?.tpR ? 3 : 2}
+            strokeLinecap="round"
+          />
+
+          {(poweredRails?.tmL || poweredRails?.tmR) && (
+            <line
+              x1={colStartX}
+              y1={yTopMinusLine}
+              x2={colEndX}
+              y2={yTopMinusLine}
+              stroke="#3B82F6"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="tm"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={colStartX}
+            y1={yTopMinusLine}
+            x2={colEndX}
+            y2={yTopMinusLine}
+            stroke={poweredRails?.tmL || poweredRails?.tmR ? "#3B82F6" : "#2563EB"}
+            strokeWidth={poweredRails?.tmL || poweredRails?.tmR ? 3 : 2}
+            strokeLinecap="round"
+          />
+
+          {(poweredRails?.bpL || poweredRails?.bpR) && (
+            <line
+              x1={colStartX}
+              y1={yBotPlusLine}
+              x2={colEndX}
+              y2={yBotPlusLine}
+              stroke="#EF4444"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="bp"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={colStartX}
+            y1={yBotPlusLine}
+            x2={colEndX}
+            y2={yBotPlusLine}
+            stroke={poweredRails?.bpL || poweredRails?.bpR ? "#EF4444" : "#DC2626"}
+            strokeWidth={poweredRails?.bpL || poweredRails?.bpR ? 3 : 2}
+            strokeLinecap="round"
+          />
+
+          {(poweredRails?.bmL || poweredRails?.bmR) && (
+            <line
+              x1={colStartX}
+              y1={yBotMinusLine}
+              x2={colEndX}
+              y2={yBotMinusLine}
+              stroke="#3B82F6"
+              strokeWidth={7}
+              strokeLinecap="round"
+              opacity={0.32}
+              data-rail-glow="bm"
+              pointerEvents="none"
+            >
+              <animate attributeName="opacity" values="0.22;0.44;0.22" dur="2.1s" repeatCount="indefinite" />
+            </line>
+          )}
+          <line
+            x1={colStartX}
+            y1={yBotMinusLine}
+            x2={colEndX}
+            y2={yBotMinusLine}
+            stroke={poweredRails?.bmL || poweredRails?.bmR ? "#3B82F6" : "#2563EB"}
+            strokeWidth={poweredRails?.bmL || poweredRails?.bmR ? 3 : 2}
+            strokeLinecap="round"
+          />
         </>
       )}
 

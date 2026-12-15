@@ -1,8 +1,16 @@
 "use client";
 
 import React from "react";
+import { motion } from "motion/react";
 import { COMPONENT_CATALOG } from "@/data/componentCatalog";
 import { getHoleWorldCoords, getPinWorldCoords } from "@/lib/breadboardMath";
+import { SNAPPY_SPRING, WIRE_FLOW_TRANSITION } from "@/lib/motion";
+import {
+  computeSmartOrthogonalPoints,
+  getComponentObstacleRects,
+  type ObstacleRect,
+} from "@/lib/wireRouter";
+import type { ColorblindMode } from "@/store/useQuestStore";
 import type {
   CurrentFlowMode,
   PlacedComponent,
@@ -17,10 +25,13 @@ interface WireLayerProps {
   components: PlacedComponent[];
   simulation: SimulationResult;
   showCurrentFlow: boolean;
+  showWireLabels?: boolean;
   currentFlowMode: CurrentFlowMode;
   wireRouteMode: WireRouteMode;
   selectedWireId: string | null;
+  animateWireId?: string | null;
   isDark: boolean;
+  colorblindMode?: ColorblindMode;
   activeProbeDrag?: {
     avoId: string;
     pin: "red" | "black";
@@ -105,57 +116,47 @@ function buildRoundedOrthoPath(
   return segments.join(" ");
 }
 
+function getLongestSegmentMidpoint(
+  pts: { x: number; y: number }[]
+): { x: number; y: number } {
+  if (pts.length === 0) return { x: 0, y: 0 };
+  if (pts.length === 1) return pts[0];
+  let bestMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+  let bestLen = -1;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+    if (len > bestLen) {
+      bestLen = len;
+      bestMid = {
+        x: (pts[i].x + pts[i + 1].x) / 2,
+        y: (pts[i].y + pts[i + 1].y) / 2,
+      };
+    }
+  }
+  return bestMid;
+}
+
 export function buildWireGeometry(
   p1: { x: number; y: number },
   p2: { x: number; y: number },
   routeMode: WireRouteMode = "curved",
   bowDown = false,
-  bowSlot: 0 | 1 = 0
+  bowSlot: 0 | 1 = 0,
+  obstacles: ObstacleRect[] = [],
+  tidyLane = 0
 ): { d: string; labelPos: { x: number; y: number } } {
   if (routeMode === "orthogonal") {
-    const dx = p2.x - p1.x;
-    const dy = p2.y - p1.y;
-    const absDx = Math.abs(dx);
-    const absDy = Math.abs(dy);
-
-    if (!bowDown && (absDx < 2 || absDy < 2)) {
-      return {
-        d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`,
-        labelPos: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
-      };
-    }
-
-    if (bowDown && absDx >= 2) {
-      const channelOffset = bowSlot === 0 ? 28 : 14;
-      const yDrop = Math.max(p1.y, p2.y) + channelOffset;
-      const pts = [p1, { x: p1.x, y: yDrop }, { x: p2.x, y: yDrop }, p2];
-      return {
-        d: buildRoundedOrthoPath(pts),
-        labelPos: { x: (p1.x + p2.x) / 2, y: yDrop },
-      };
-    }
-
-    if (absDx < 2 || absDy < 2) {
-      return {
-        d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`,
-        labelPos: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
-      };
-    }
-
-    if (absDx >= absDy) {
-      const yMid = p1.y + dy / 2;
-      const pts = [p1, { x: p1.x, y: yMid }, { x: p2.x, y: yMid }, p2];
-      return {
-        d: buildRoundedOrthoPath(pts),
-        labelPos: { x: (p1.x + p2.x) / 2, y: yMid },
-      };
-    }
-
-    const xMid = p1.x + dx / 2;
-    const pts = [p1, { x: xMid, y: p1.y }, { x: xMid, y: p2.y }, p2];
+    const pts = computeSmartOrthogonalPoints(
+      p1,
+      p2,
+      obstacles,
+      tidyLane,
+      bowDown,
+      bowSlot
+    );
     return {
       d: buildRoundedOrthoPath(pts),
-      labelPos: { x: xMid, y: (p1.y + p2.y) / 2 },
+      labelPos: getLongestSegmentMidpoint(pts),
     };
   }
 
@@ -217,26 +218,53 @@ function isDarkWireColor(hex: string): boolean {
   return c === "#111827" || c === "#1e293b" || c === "#000000" || c === "#0f172a";
 }
 
+function getWireColorPattern(hex: string): {
+  code: string;
+  dash: string | undefined;
+} {
+  const c = hex.toLowerCase();
+  if (c === "#ef4444" || c === "#ea4335" || c === "#dc2626" || c === "#d93025") {
+    return { code: "M", dash: undefined };
+  }
+  if (c === "#22c55e" || c === "#34a853" || c === "#16a34a" || c === "#1e8e3e") {
+    return { code: "H", dash: "2 4" };
+  }
+  if (c === "#2563eb" || c === "#1a73e8" || c === "#4285f4" || c === "#3b82f6") {
+    return { code: "B", dash: "7 4" };
+  }
+  if (c === "#f59e0b" || c === "#eab308" || c === "#fbbc04" || c === "#f9ab00") {
+    return { code: "K", dash: "8 3 2 3" };
+  }
+  if (isDarkWireColor(c)) {
+    return { code: "HT", dash: "3 3" };
+  }
+  return { code: "U", dash: "5 5" };
+}
+
 export const WireLayer = React.memo(function WireLayer({
   wires,
   components,
   simulation,
   showCurrentFlow,
+  showWireLabels = true,
   currentFlowMode,
   wireRouteMode,
   selectedWireId,
+  animateWireId,
   isDark,
+  colorblindMode = "off",
   activeProbeDrag,
   onWirePointerDown,
   onProbePointerDown,
 }: WireLayerProps) {
-  const avoComp = components.find((c) => c.type === "avo-probe");
+  const avoComps = components.filter((c) => c.type === "avo-probe");
+  const avoIds = new Set(avoComps.map((c) => c.id));
 
   const isAvoProbeWire = (w: Wire): boolean => {
-    if (!avoComp) return false;
+    if (avoIds.size === 0) return false;
     const matchesAvoPin = (a: WireAnchor) =>
       a.kind === "pin" &&
-      a.componentId === avoComp.id &&
+      avoIds.has(a.componentId) &&
       (a.pinId === "red" || a.pinId === "black");
     return matchesAvoPin(w.from) || matchesAvoPin(w.to);
   };
@@ -249,17 +277,29 @@ export const WireLayer = React.memo(function WireLayer({
 
     const effectiveRouteMode = wire.routeMode ?? wireRouteMode;
     const { bowDown, bowSlot } = getWireBowConfig(wire, components, idx);
+    const excludeIds = new Set<string>();
+    if (wire.from.kind === "pin") excludeIds.add(wire.from.componentId);
+    if (wire.to.kind === "pin") excludeIds.add(wire.to.componentId);
+    const obstacles =
+      effectiveRouteMode === "orthogonal"
+        ? getComponentObstacleRects(components, excludeIds)
+        : [];
     const { d: pathD, labelPos } = buildWireGeometry(
       p1,
       p2,
       effectiveRouteMode,
       bowDown,
-      bowSlot
+      bowSlot,
+      obstacles,
+      wire.tidyLane ?? 0
     );
     const isSelected = selectedWireId === wire.id;
+    const isNewlyAdded = animateWireId === wire.id;
     const flow = simulation.wireFlows[wire.id];
     const hasFlow = showCurrentFlow && flow && flow.direction !== 0;
-    const labelText = wire.label?.trim() ?? "";
+    const isColorblind = colorblindMode !== "off";
+    const patternMeta = getWireColorPattern(wire.color);
+    const labelText = wire.label?.trim() || (isColorblind ? patternMeta.code : "");
 
     // 2-layer SVG Wire Halo: ensures black GND wires stay visible on Dark Mode (#141C2F)
     const darkColor = isDarkWireColor(wire.color);
@@ -271,15 +311,13 @@ export const WireLayer = React.memo(function WireLayer({
           : "#0F172A"
         : "#FFFFFF";
 
-    let flowClass = "";
+    let isReverseFlow = false;
     if (hasFlow) {
       const forward =
         currentFlowMode === "conventional"
           ? flow.direction === 1
           : flow.direction === -1;
-      flowClass = forward
-        ? "rakit-wire-flow-forward"
-        : "rakit-wire-flow-reverse";
+      isReverseFlow = !forward;
     }
 
     return [
@@ -290,11 +328,13 @@ export const WireLayer = React.memo(function WireLayer({
         pathD,
         labelPos,
         isSelected,
+        isNewlyAdded,
         hasFlow,
         labelText,
         darkColor,
         haloStroke,
-        flowClass,
+        isReverseFlow,
+        patternDash: isColorblind ? patternMeta.dash : undefined,
       },
     ];
   });
@@ -309,29 +349,74 @@ export const WireLayer = React.memo(function WireLayer({
           onPointerDown={(e) => onWirePointerDown(item.wire.id, e)}
         >
           {/* Layer 1: Contrasting SVG Halo */}
-          <path
-            d={item.pathD}
-            fill="none"
-            stroke={item.haloStroke}
-            strokeWidth={item.isSelected ? 8.5 : 7}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity={
-              item.isSelected ? 0.95 : item.darkColor && isDark ? 0.85 : 0.9
-            }
-          />
+          {item.isNewlyAdded ? (
+            <motion.path
+              d={item.pathD}
+              fill="none"
+              stroke={item.haloStroke}
+              strokeWidth={item.isSelected ? 8.5 : 7}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              initial={{ pathLength: 0 }}
+              animate={{ pathLength: 1 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              opacity={
+                item.isSelected ? 0.95 : item.darkColor && isDark ? 0.85 : 0.9
+              }
+            />
+          ) : (
+            <path
+              d={item.pathD}
+              fill="none"
+              stroke={item.haloStroke}
+              strokeWidth={item.isSelected ? 8.5 : 7}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={
+                item.isSelected ? 0.95 : item.darkColor && isDark ? 0.85 : 0.9
+              }
+            />
+          )}
           {/* Layer 2: Core colored insulation */}
-          <path
-            d={item.pathD}
-            fill="none"
-            stroke={item.wire.color}
-            strokeWidth={3.5}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          {item.isNewlyAdded ? (
+            <motion.path
+              d={item.pathD}
+              fill="none"
+              stroke={item.wire.color}
+              strokeWidth={3.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              initial={{ pathLength: 0 }}
+              animate={{ pathLength: 1 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            />
+          ) : (
+            <path
+              d={item.pathD}
+              fill="none"
+              stroke={item.wire.color}
+              strokeWidth={3.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+          {/* Colorblind non-hue line pattern overlay */}
+          {item.patternDash && (
+            <path
+              d={item.pathD}
+              fill="none"
+              stroke={item.darkColor ? "#F8FAFC" : "#0F172A"}
+              strokeOpacity={0.75}
+              strokeWidth={1.6}
+              strokeDasharray={item.patternDash}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              pointerEvents="none"
+            />
+          )}
           {/* Optional Layer 3: Animated moving current dots (0 extra circle nodes) */}
           {item.hasFlow && (
-            <path
+            <motion.path
               d={item.pathD}
               fill="none"
               stroke={currentFlowMode === "conventional" ? "#FEF08A" : "#38BDF8"}
@@ -339,29 +424,60 @@ export const WireLayer = React.memo(function WireLayer({
               strokeLinecap="round"
               strokeLinejoin="round"
               strokeDasharray="3 9"
-              className={item.flowClass}
+              initial={{ strokeDashoffset: item.isReverseFlow ? 0 : 24 }}
+              animate={{ strokeDashoffset: item.isReverseFlow ? 24 : 0 }}
+              transition={WIRE_FLOW_TRANSITION}
               pointerEvents="none"
             />
           )}
           {/* Endpoint terminal caps */}
-          <circle
-            cx={item.p1.x}
-            cy={item.p1.y}
-            r={3.6}
-            fill={item.wire.color}
-            stroke={item.haloStroke}
-            strokeWidth={1.2}
-            pointerEvents="none"
-          />
-          <circle
-            cx={item.p2.x}
-            cy={item.p2.y}
-            r={3.6}
-            fill={item.wire.color}
-            stroke={item.haloStroke}
-            strokeWidth={1.2}
-            pointerEvents="none"
-          />
+          {item.isNewlyAdded ? (
+            <>
+              <motion.circle
+                cx={item.p1.x}
+                cy={item.p1.y}
+                initial={{ r: 6.8, opacity: 0.45 }}
+                animate={{ r: 3.6, opacity: 1 }}
+                transition={{ ...SNAPPY_SPRING, delay: 0.14 }}
+                fill={item.wire.color}
+                stroke={item.haloStroke}
+                strokeWidth={1.2}
+                pointerEvents="none"
+              />
+              <motion.circle
+                cx={item.p2.x}
+                cy={item.p2.y}
+                initial={{ r: 6.8, opacity: 0.45 }}
+                animate={{ r: 3.6, opacity: 1 }}
+                transition={{ ...SNAPPY_SPRING, delay: 0.14 }}
+                fill={item.wire.color}
+                stroke={item.haloStroke}
+                strokeWidth={1.2}
+                pointerEvents="none"
+              />
+            </>
+          ) : (
+            <>
+              <circle
+                cx={item.p1.x}
+                cy={item.p1.y}
+                r={3.6}
+                fill={item.wire.color}
+                stroke={item.haloStroke}
+                strokeWidth={1.2}
+                pointerEvents="none"
+              />
+              <circle
+                cx={item.p2.x}
+                cy={item.p2.y}
+                r={3.6}
+                fill={item.wire.color}
+                stroke={item.haloStroke}
+                strokeWidth={1.2}
+                pointerEvents="none"
+              />
+            </>
+          )}
           {/* Wide invisible touch/click target */}
           <path
             d={item.pathD}
@@ -375,7 +491,8 @@ export const WireLayer = React.memo(function WireLayer({
       ))}
 
       {/* Pass 2: Wire Labels rendered above all wire strokes so cables never cross text */}
-      {renderedWires.map((item) => {
+      {showWireLabels &&
+        renderedWires.map((item) => {
         if (!item.labelText) return null;
         const pillW = Math.max(
           28,
@@ -413,8 +530,8 @@ export const WireLayer = React.memo(function WireLayer({
         );
       })}
 
-      {/* Pass 3: Physical Draggable Multimeter Probe Pens + Flexible Leads */}
-      {avoComp &&
+      {/* Pass 3: Physical Draggable Multimeter Probe Pens + Flexible Leads (per Avometer) */}
+      {avoComps.flatMap((avoComp) =>
         (["black", "red"] as const).map((probePin) => {
           const isRed = probePin === "red";
           const leadColor = isRed ? "#DC2626" : "#1E293B";
@@ -502,7 +619,7 @@ export const WireLayer = React.memo(function WireLayer({
             : "M -5.2 -20 L 5.2 -20 L 5.2 -23 L -5.2 -23 Z M -3.6 -13 L 3.6 -13 L 4.2 -60 L 2 -68 L -2 -68 L -4.2 -60 Z";
 
           return (
-            <g key={`avo-probe-${probePin}`}>
+            <g key={`avo-probe-${avoComp.id}-${probePin}`}>
               {/* Flexible probe cord with 2-layer halo */}
               <path
                 d={cordD}
@@ -566,7 +683,8 @@ export const WireLayer = React.memo(function WireLayer({
               </g>
             </g>
           );
-        })}
+        })
+      )}
     </g>
   );
 });

@@ -9,6 +9,7 @@ import {
 import { simulateCircuit } from "@/engine/simulateCircuit";
 import { isBreadboardType, snapToGrid } from "@/lib/breadboardMath";
 import { findSmartComponentPlacement } from "@/lib/breadboardSeating";
+import { assignTidyWireLanes } from "@/lib/wireRouter";
 import {
   getActiveOrLatestProject,
   loadProgress,
@@ -17,11 +18,13 @@ import {
 } from "@/lib/storage";
 import type {
   AvometerMode,
+  CanvasNote,
   CircuitProject,
   ComponentProperties,
   ComponentType,
   CurrentFlowMode,
   LearningProgress,
+  NoteColor,
   PlacedComponent,
   RotationDeg,
   SimulationResult,
@@ -64,6 +67,24 @@ function sameAnchor(a: WireAnchor, b: WireAnchor): boolean {
   return false;
 }
 
+function isFreeMoveComponent(type: ComponentType): boolean {
+  return (
+    type === "avo-probe" ||
+    type === "oscilloscope" ||
+    type === "dc-supply" ||
+    type === "battery-9v" ||
+    type === "battery-aa" ||
+    type === "arduino-uno" ||
+    type === "esp32-devkit" ||
+    type === "servo-sg90" ||
+    type === "dc-motor"
+  );
+}
+
+function snapComponentCoord(type: ComponentType, value: number): number {
+  return isFreeMoveComponent(type) ? Math.round(value / 4) * 4 : snapToGrid(value);
+}
+
 const MAX_HISTORY = 50;
 
 interface HistorySnapshot {
@@ -72,6 +93,7 @@ interface HistorySnapshot {
   description?: string;
   components: PlacedComponent[];
   wires: Wire[];
+  notes: CanvasNote[];
 }
 
 function cloneSnapshot(project: CircuitProject): HistorySnapshot {
@@ -88,6 +110,7 @@ function cloneSnapshot(project: CircuitProject): HistorySnapshot {
       from: { ...w.from },
       to: { ...w.to },
     })),
+    notes: (project.notes ?? []).map((n) => ({ ...n })),
   };
 }
 
@@ -112,19 +135,43 @@ interface CircuitStoreState {
   avometerMode: AvometerMode;
   xrayMode: boolean;
   breadboardLocked: boolean;
+  canvasLocked: boolean;
+  showWireLabels: boolean;
   showCurrentFlow: boolean;
   currentFlowMode: CurrentFlowMode;
   wireRouteMode: WireRouteMode;
 
   selectedComponentId: string | null;
+  selectedComponentIds: string[];
   selectedWireId: string | null;
+  selectedNoteId: string | null;
   pendingWireStart: WireAnchor | null;
   selectedWireColor: string;
+  lastAddedWireId: string | null;
+  visualRotationAngles: Record<string, number>;
+  favoriteComponents: ComponentType[];
 
   leftSidebarOpen: boolean;
   rightDrawerOpen: boolean;
+  codeDrawerOpen: boolean;
+  codeDrawerWidth: number;
+  codeTargetMcuId: string | null;
+  codeBoardType: "arduino-uno" | "esp32-devkit";
+  codeRunning: boolean;
   bottomDockOpen: boolean;
+  avometerOpen: boolean;
+  oscilloscopeOpen: boolean;
+  safetyLogOpen: boolean;
+  leftSidebarWidth: number;
+  rightDrawerWidth: number;
+  bottomDockHeight: number;
+  avometerHeight: number;
+  oscilloscopeHeight: number;
+  avometerSplitPct: number;
+  zenMode: boolean;
+  zenSnapshot: { left: boolean; right: boolean; avo: boolean; log: boolean } | null;
   isCompactViewport: boolean;
+  isMobileViewport: boolean;
 
   simulation: SimulationResult;
   storageReady: boolean;
@@ -140,6 +187,9 @@ interface CircuitStoreState {
     skipHistory?: boolean
   ) => void;
   rotateComponent: (id: string, direction?: 1 | -1) => void;
+  flipComponent180: (id: string) => void;
+  toggleFavoriteComponent: (type: ComponentType) => void;
+  tidyWires: () => void;
   duplicateSelected: () => void;
   pushHistoryCheckpoint: () => void;
   undo: () => void;
@@ -149,11 +199,31 @@ interface CircuitStoreState {
     patch: Partial<ComponentProperties>,
     skipHistory?: boolean
   ) => void;
+  updateComponentLabel: (
+    id: string,
+    label: string,
+    skipHistory?: boolean
+  ) => void;
+  disconnectComponentWires: (id: string) => void;
+  parkAllAvoProbes: (avoCompId?: string) => void;
+  swapAvoProbes: (avoCompId?: string) => void;
+  clearAllWires: () => void;
   toggleSwitch: (id: string) => void;
   setPushButtonPressed: (id: string, pressed: boolean) => void;
   togglePushButtonLatch: (id: string) => void;
   selectComponent: (id: string | null) => void;
+  toggleComponentSelection: (id: string) => void;
+  setSelectedComponentIds: (ids: string[]) => void;
   selectWire: (id: string | null) => void;
+  selectNote: (id: string | null) => void;
+  addNote: (x?: number, y?: number, text?: string, color?: NoteColor) => string;
+  updateNote: (
+    id: string,
+    patch: Partial<Pick<CanvasNote, "text" | "color">>,
+    skipHistory?: boolean
+  ) => void;
+  moveNote: (id: string, x: number, y: number, skipHistory?: boolean) => void;
+  removeNote: (id: string) => void;
   removeSelected: () => void;
   removeComponent: (id: string) => void;
   removeWire: (id: string) => void;
@@ -173,19 +243,41 @@ interface CircuitStoreState {
   ) => void;
   cancelPendingWire: () => void;
 
-  setAvometerMode: (mode: AvometerMode) => void;
+  setAvometerMode: (mode: AvometerMode, avoCompId?: string) => void;
   setMasterPowerOn: (on: boolean) => void;
   toggleXrayMode: () => void;
   toggleBreadboardLock: () => void;
+  toggleCanvasLock: () => void;
+  toggleShowWireLabels: () => void;
   toggleShowCurrentFlow: () => void;
   setCurrentFlowMode: (mode: CurrentFlowMode) => void;
   setWireRouteMode: (mode: WireRouteMode) => void;
   toggleWireRouteMode: () => void;
 
   setCompactViewport: (compact: boolean) => void;
+  setMobileViewport: (mobile: boolean) => void;
   toggleLeftSidebar: () => void;
   toggleRightDrawer: () => void;
+  toggleCodeDrawer: () => void;
+  setCodeDrawerOpen: (open: boolean) => void;
+  openCodeEditorForMcu: (
+    compId: string | null,
+    board: "arduino-uno" | "esp32-devkit"
+  ) => void;
+  setCodeDrawerWidth: (width: number) => void;
+  setCodeBoardType: (board: "arduino-uno" | "esp32-devkit") => void;
+  setCodeRunning: (running: boolean) => void;
   toggleBottomDock: () => void;
+  toggleAvometerOpen: () => void;
+  toggleOscilloscopeOpen: () => void;
+  toggleSafetyLogOpen: () => void;
+  setLeftSidebarWidth: (width: number) => void;
+  setRightDrawerWidth: (width: number) => void;
+  setBottomDockHeight: (height: number) => void;
+  setAvometerHeight: (height: number) => void;
+  setOscilloscopeHeight: (height: number) => void;
+  setAvometerSplitPct: (pct: number) => void;
+  toggleZenMode: () => void;
   setLeftSidebarOpen: (open: boolean) => void;
   setRightDrawerOpen: (open: boolean) => void;
 
@@ -238,19 +330,43 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     avometerMode: "VDC",
     xrayMode: false,
     breadboardLocked: false,
+    canvasLocked: false,
+    showWireLabels: true,
     showCurrentFlow: true,
     currentFlowMode: "conventional",
     wireRouteMode: "curved",
 
     selectedComponentId: null,
+    selectedComponentIds: [],
     selectedWireId: null,
+    selectedNoteId: null,
     pendingWireStart: null,
     selectedWireColor: "#3B82F6",
+    lastAddedWireId: null,
+    visualRotationAngles: {},
+    favoriteComponents: [],
 
     leftSidebarOpen: true,
     rightDrawerOpen: false,
+    codeDrawerOpen: false,
+    codeDrawerWidth: 440,
+    codeTargetMcuId: null,
+    codeBoardType: "arduino-uno",
+    codeRunning: false,
     bottomDockOpen: true,
+    avometerOpen: true,
+    oscilloscopeOpen: true,
+    safetyLogOpen: true,
+    leftSidebarWidth: 280,
+    rightDrawerWidth: 340,
+    bottomDockHeight: 104,
+    avometerHeight: 216,
+    oscilloscopeHeight: 204,
+    avometerSplitPct: 44,
+    zenMode: false,
+    zenSnapshot: null,
     isCompactViewport: false,
+    isMobileViewport: false,
 
     simulation: initialSimulation,
     storageReady: false,
@@ -265,6 +381,24 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     hydrateFromStorage: async () => {
       try {
+        let savedFavorites: ComponentType[] = [];
+        if (typeof window !== "undefined") {
+          try {
+            const rawFav = window.localStorage.getItem("rakitin:favorite-components");
+            if (rawFav) {
+              const parsed = JSON.parse(rawFav) as unknown;
+              if (Array.isArray(parsed)) {
+                savedFavorites = parsed.filter(
+                  (t): t is ComponentType =>
+                    typeof t === "string" && t in COMPONENT_CATALOG
+                );
+              }
+            }
+          } catch {
+            // Ignore malformed favorites storage
+          }
+        }
+
         const [storedProject, storedProgress] = await Promise.all([
           getActiveOrLatestProject(),
           loadProgress(),
@@ -288,6 +422,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
             progress: storedProgress,
             storageReady: true,
             lastSavedAt: storedProject.updatedAt,
+            favoriteComponents: savedFavorites,
+            visualRotationAngles: {},
           });
         } else {
           await saveProject(get().project);
@@ -298,6 +434,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
             progress: updatedProg,
             storageReady: true,
             lastSavedAt: Date.now(),
+            favoriteComponents: savedFavorites,
+            visualRotationAngles: {},
           });
         }
       } catch {
@@ -329,7 +467,10 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         y: pos.y,
         rotation: 0,
         label: def.shortName,
-        props: { ...def.defaultProps },
+        props:
+          type === "avo-probe"
+            ? { ...def.defaultProps, avometerMode: "VDC" }
+            : { ...def.defaultProps },
       };
       commitProject(
         {
@@ -343,10 +484,14 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     moveComponent: (id, x, y, skipHistory = false) => {
       const curr = get().project;
-      const sx = snapToGrid(x);
-      const sy = snapToGrid(y);
       const nextComps = curr.components.map((c) =>
-        c.id === id ? { ...c, x: sx, y: sy } : c
+        c.id === id
+          ? {
+              ...c,
+              x: snapComponentCoord(c.type, x),
+              y: snapComponentCoord(c.type, y),
+            }
+          : c
       );
       commitProject(
         {
@@ -362,12 +507,16 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     moveComponentsBatch: (updates, skipHistory = false) => {
       if (updates.length === 0) return;
       const curr = get().project;
-      const map = new Map(
-        updates.map((u) => [u.id, { x: snapToGrid(u.x), y: snapToGrid(u.y) }])
-      );
+      const rawMap = new Map(updates.map((u) => [u.id, { x: u.x, y: u.y }]));
       const nextComps = curr.components.map((c) => {
-        const pos = map.get(c.id);
-        return pos ? { ...c, x: pos.x, y: pos.y } : c;
+        const pos = rawMap.get(c.id);
+        return pos
+          ? {
+              ...c,
+              x: snapComponentCoord(c.type, pos.x),
+              y: snapComponentCoord(c.type, pos.y),
+            }
+          : c;
       });
       commitProject(
         {
@@ -381,20 +530,106 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     },
 
     rotateComponent: (id, direction = 1) => {
-      const curr = get().project;
+      const state = get();
+      const curr = state.project;
       const target = curr.components.find((c) => c.id === id);
       if (!target || isBreadboardType(target.type)) return;
+      const stepDeg = direction === -1 ? -90 : 90;
       const delta = direction === -1 ? 270 : 90;
       const nextComps = curr.components.map((c) => {
         if (c.id !== id) return c;
         const nextRot = ((c.rotation + delta) % 360) as RotationDeg;
         return { ...c, rotation: nextRot };
       });
-      commitProject({
-        ...curr,
-        components: nextComps,
-        updatedAt: Date.now(),
+      const prevVisual = state.visualRotationAngles[id] ?? target.rotation;
+      commitProject(
+        {
+          ...curr,
+          components: nextComps,
+          updatedAt: Date.now(),
+        },
+        {
+          visualRotationAngles: {
+            ...state.visualRotationAngles,
+            [id]: prevVisual + stepDeg,
+          },
+        }
+      );
+    },
+
+    flipComponent180: (id) => {
+      const state = get();
+      const curr = state.project;
+      const target = curr.components.find((c) => c.id === id);
+      if (!target || isBreadboardType(target.type)) return;
+      const nextComps = curr.components.map((c) => {
+        if (c.id !== id) return c;
+        const nextRot = ((c.rotation + 180) % 360) as RotationDeg;
+        return { ...c, rotation: nextRot };
       });
+      const prevVisual = state.visualRotationAngles[id] ?? target.rotation;
+      commitProject(
+        {
+          ...curr,
+          components: nextComps,
+          updatedAt: Date.now(),
+        },
+        {
+          visualRotationAngles: {
+            ...state.visualRotationAngles,
+            [id]: prevVisual + 180,
+          },
+        }
+      );
+    },
+
+    toggleFavoriteComponent: (type) => {
+      set((s) => {
+        const exists = s.favoriteComponents.includes(type);
+        const next = exists
+          ? s.favoriteComponents.filter((t) => t !== type)
+          : [...s.favoriteComponents, type];
+        if (typeof window !== "undefined") {
+          try {
+            window.localStorage.setItem(
+              "rakitin:favorite-components",
+              JSON.stringify(next)
+            );
+          } catch {
+            // Ignore quota errors
+          }
+        }
+        return { favoriteComponents: next };
+      });
+    },
+
+    tidyWires: () => {
+      const state = get();
+      const curr = state.project;
+      if (curr.wires.length === 0) {
+        set({ wireRouteMode: "orthogonal" });
+        return;
+      }
+      const lanes = assignTidyWireLanes(curr.wires, curr.components);
+      const nextWires = curr.wires.map((w) => {
+        if (!(w.id in lanes)) return w;
+        return {
+          ...w,
+          routeMode: "orthogonal" as const,
+          tidyLane: lanes[w.id],
+        };
+      });
+      commitProject(
+        {
+          ...curr,
+          wires: nextWires,
+          updatedAt: Date.now(),
+        },
+        {
+          wireRouteMode: "orthogonal",
+          lastAddedWireId: null,
+        }
+      );
     },
 
     duplicateSelected: () => {
@@ -405,11 +640,41 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       );
       if (!source) return;
       const isBb = isBreadboardType(source.type);
+      let nextX = snapToGrid(isBb ? source.x : source.x + 32);
+      let nextY = snapToGrid(isBb ? source.y + 336 : source.y + 32);
+
+      if (!isBb) {
+        const candidates: [number, number][] = [
+          [32, 0],
+          [0, 32],
+          [32, 32],
+          [-32, 0],
+          [0, -32],
+          [64, 0],
+          [0, 64],
+          [48, 48],
+        ];
+        for (const [dx, dy] of candidates) {
+          const cx = snapToGrid(source.x + dx);
+          const cy = snapToGrid(source.y + dy);
+          const collides = state.project.components.some(
+            (other) =>
+              !isBreadboardType(other.type) &&
+              Math.hypot(other.x - cx, other.y - cy) < 20
+          );
+          if (!collides) {
+            nextX = cx;
+            nextY = cy;
+            break;
+          }
+        }
+      }
+
       const copy: PlacedComponent = {
         ...source,
         id: `${source.type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-        x: snapToGrid(isBb ? source.x : source.x + 32),
-        y: snapToGrid(isBb ? source.y + 336 : source.y + 32),
+        x: nextX,
+        y: nextY,
         props: { ...source.props },
       };
       commitProject(
@@ -452,6 +717,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         description: previous.description,
         components: previous.components,
         wires: previous.wires,
+        notes: previous.notes,
         updatedAt: Date.now(),
       };
       const sim = simulateCircuit(
@@ -470,6 +736,11 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       )
         ? state.selectedWireId
         : null;
+      const stillSelectedNote = (restoredProject.notes ?? []).some(
+        (n) => n.id === state.selectedNoteId
+      )
+        ? state.selectedNoteId
+        : null;
 
       set({
         project: restoredProject,
@@ -481,6 +752,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         pendingWireStart: null,
         selectedComponentId: stillSelectedComp,
         selectedWireId: stillSelectedWire,
+        selectedNoteId: stillSelectedNote,
+        visualRotationAngles: {},
       });
       scheduleAutoSave(restoredProject, (ts) => set({ lastSavedAt: ts }));
     },
@@ -501,6 +774,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         description: nextSnap.description,
         components: nextSnap.components,
         wires: nextSnap.wires,
+        notes: nextSnap.notes,
         updatedAt: Date.now(),
       };
       const sim = simulateCircuit(
@@ -519,6 +793,11 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       )
         ? state.selectedWireId
         : null;
+      const stillSelectedNote = (restoredProject.notes ?? []).some(
+        (n) => n.id === state.selectedNoteId
+      )
+        ? state.selectedNoteId
+        : null;
 
       set({
         project: restoredProject,
@@ -530,6 +809,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         pendingWireStart: null,
         selectedComponentId: stillSelectedComp,
         selectedWireId: stillSelectedWire,
+        selectedNoteId: stillSelectedNote,
+        visualRotationAngles: {},
       });
       scheduleAutoSave(restoredProject, (ts) => set({ lastSavedAt: ts }));
     },
@@ -547,6 +828,131 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         },
         {},
         skipHistory
+      );
+    },
+
+    updateComponentLabel: (id, label, skipHistory = false) => {
+      const curr = get().project;
+      const nextComps = curr.components.map((c) =>
+        c.id === id ? { ...c, label } : c
+      );
+      commitProject(
+        {
+          ...curr,
+          components: nextComps,
+          updatedAt: Date.now(),
+        },
+        {},
+        skipHistory
+      );
+    },
+
+    disconnectComponentWires: (id) => {
+      const curr = get().project;
+      const filtered = curr.wires.filter(
+        (w) =>
+          !(w.from.kind === "pin" && w.from.componentId === id) &&
+          !(w.to.kind === "pin" && w.to.componentId === id)
+      );
+      if (filtered.length === curr.wires.length) return;
+      commitProject(
+        {
+          ...curr,
+          wires: filtered,
+          updatedAt: Date.now(),
+        },
+        { pendingWireStart: null }
+      );
+    },
+
+    parkAllAvoProbes: (avoCompId) => {
+      const state = get();
+      const curr = state.project;
+      const targetId =
+        avoCompId ??
+        curr.components.find((c) => c.type === "avo-probe")?.id;
+      if (!targetId) return;
+      const filtered = curr.wires.filter((w) => {
+        const isTargetPin = (a: WireAnchor) =>
+          a.kind === "pin" &&
+          a.componentId === targetId &&
+          (a.pinId === "red" || a.pinId === "black");
+        return !isTargetPin(w.from) && !isTargetPin(w.to);
+      });
+      if (filtered.length === curr.wires.length) return;
+      commitProject(
+        {
+          ...curr,
+          wires: filtered,
+          updatedAt: Date.now(),
+        },
+        { pendingWireStart: null }
+      );
+    },
+
+    swapAvoProbes: (avoCompId) => {
+      const state = get();
+      const curr = state.project;
+      const targetId =
+        avoCompId ??
+        curr.components.find((c) => c.type === "avo-probe")?.id;
+      if (!targetId) return;
+
+      let changed = false;
+      const swapAnchor = (a: WireAnchor): WireAnchor => {
+        if (a.kind === "pin" && a.componentId === targetId) {
+          if (a.pinId === "red") {
+            changed = true;
+            return { ...a, pinId: "black" };
+          }
+          if (a.pinId === "black") {
+            changed = true;
+            return { ...a, pinId: "red" };
+          }
+        }
+        return a;
+      };
+
+      const nextWires = curr.wires.map((w) => {
+        const nextFrom = swapAnchor(w.from);
+        const nextTo = swapAnchor(w.to);
+        if (nextFrom === w.from && nextTo === w.to) return w;
+        const isNowRed =
+          (nextFrom.kind === "pin" &&
+            nextFrom.componentId === targetId &&
+            nextFrom.pinId === "red") ||
+          (nextTo.kind === "pin" &&
+            nextTo.componentId === targetId &&
+            nextTo.pinId === "red");
+        return {
+          ...w,
+          from: nextFrom,
+          to: nextTo,
+          color: isNowRed ? "#DC2626" : "#1E293B",
+        };
+      });
+
+      if (!changed) return;
+      commitProject(
+        {
+          ...curr,
+          wires: nextWires,
+          updatedAt: Date.now(),
+        },
+        { pendingWireStart: null }
+      );
+    },
+
+    clearAllWires: () => {
+      const curr = get().project;
+      if (curr.wires.length === 0) return;
+      commitProject(
+        {
+          ...curr,
+          wires: [],
+          updatedAt: Date.now(),
+        },
+        { selectedWireId: null, pendingWireStart: null }
       );
     },
 
@@ -597,15 +1003,176 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     },
 
     selectComponent: (id) =>
-      set({ selectedComponentId: id, selectedWireId: null }),
+      set({
+        selectedComponentId: id,
+        selectedComponentIds: id ? [id] : [],
+        selectedWireId: null,
+        selectedNoteId: null,
+      }),
+
+    toggleComponentSelection: (id) =>
+      set((s) => {
+        const exists = s.selectedComponentIds.includes(id);
+        const nextIds = exists
+          ? s.selectedComponentIds.filter((cid) => cid !== id)
+          : [...s.selectedComponentIds, id];
+        return {
+          selectedComponentIds: nextIds,
+          selectedComponentId:
+            nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
+          selectedWireId: null,
+          selectedNoteId: null,
+        };
+      }),
+
+    setSelectedComponentIds: (ids) => {
+      const unique = Array.from(new Set(ids));
+      set({
+        selectedComponentIds: unique,
+        selectedComponentId: unique.length > 0 ? unique[unique.length - 1] : null,
+        selectedWireId: null,
+        selectedNoteId: null,
+      });
+    },
 
     selectWire: (id) =>
-      set({ selectedWireId: id, selectedComponentId: null }),
+      set({
+        selectedWireId: id,
+        selectedComponentId: null,
+        selectedComponentIds: [],
+        selectedNoteId: null,
+      }),
+
+    selectNote: (id) =>
+      set({
+        selectedNoteId: id,
+        selectedComponentId: null,
+        selectedComponentIds: [],
+        selectedWireId: null,
+      }),
+
+    addNote: (x, y, text = "Catatan baru", color = "yellow") => {
+      const curr = get().project;
+      const existingNotes = curr.notes ?? [];
+      const primaryBb = curr.components.find((c) => isBreadboardType(c.type));
+      const offset = (existingNotes.length % 4) * 24;
+      const defaultX = primaryBb ? snapToGrid(primaryBb.x + offset) : 288 + offset;
+      const defaultY = primaryBb ? Math.max(24, snapToGrid(primaryBb.y - 84 + offset)) : 64 + offset;
+      const newNote: CanvasNote = {
+        id: `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        x: x !== undefined ? Math.round(x / 4) * 4 : defaultX,
+        y: y !== undefined ? Math.round(y / 4) * 4 : defaultY,
+        text: text.slice(0, 240),
+        color,
+      };
+      commitProject(
+        {
+          ...curr,
+          notes: [...existingNotes, newNote],
+          updatedAt: Date.now(),
+        },
+        {
+          selectedNoteId: newNote.id,
+          selectedComponentId: null,
+          selectedComponentIds: [],
+          selectedWireId: null,
+        }
+      );
+      return newNote.id;
+    },
+
+    updateNote: (id, patch, skipHistory = false) => {
+      const curr = get().project;
+      const notes = curr.notes ?? [];
+      if (!notes.some((n) => n.id === id)) return;
+      const nextNotes = notes.map((n) =>
+        n.id === id
+          ? {
+              ...n,
+              ...patch,
+              text: patch.text !== undefined ? patch.text.slice(0, 240) : n.text,
+            }
+          : n
+      );
+      commitProject(
+        {
+          ...curr,
+          notes: nextNotes,
+          updatedAt: Date.now(),
+        },
+        {},
+        skipHistory
+      );
+    },
+
+    moveNote: (id, x, y, skipHistory = false) => {
+      const curr = get().project;
+      const notes = curr.notes ?? [];
+      if (!notes.some((n) => n.id === id)) return;
+      const snappedX = Math.round(x / 4) * 4;
+      const snappedY = Math.round(y / 4) * 4;
+      const nextNotes = notes.map((n) =>
+        n.id === id ? { ...n, x: snappedX, y: snappedY } : n
+      );
+      commitProject(
+        {
+          ...curr,
+          notes: nextNotes,
+          updatedAt: Date.now(),
+        },
+        {},
+        skipHistory
+      );
+    },
+
+    removeNote: (id) => {
+      const state = get();
+      const curr = state.project;
+      const notes = curr.notes ?? [];
+      if (!notes.some((n) => n.id === id)) return;
+      commitProject(
+        {
+          ...curr,
+          notes: notes.filter((n) => n.id !== id),
+          updatedAt: Date.now(),
+        },
+        {
+          selectedNoteId: state.selectedNoteId === id ? null : state.selectedNoteId,
+        }
+      );
+    },
 
     removeSelected: () => {
       const state = get();
+      if (state.selectedNoteId) {
+        state.removeNote(state.selectedNoteId);
+        return;
+      }
       if (state.selectedWireId) {
         state.removeWire(state.selectedWireId);
+      } else if (state.selectedComponentIds.length > 1) {
+        const dropSet = new Set(state.selectedComponentIds);
+        const curr = state.project;
+        const nextComps = curr.components.filter((c) => !dropSet.has(c.id));
+        const nextWires = curr.wires.filter((w) => {
+          if (w.from.kind === "pin" && dropSet.has(w.from.componentId)) return false;
+          if (w.to.kind === "pin" && dropSet.has(w.to.componentId)) return false;
+          if (w.from.kind === "hole" && dropSet.has(w.from.breadboardId)) return false;
+          if (w.to.kind === "hole" && dropSet.has(w.to.breadboardId)) return false;
+          return true;
+        });
+        commitProject(
+          {
+            ...curr,
+            components: nextComps,
+            wires: nextWires,
+            updatedAt: Date.now(),
+          },
+          {
+            selectedComponentId: null,
+            selectedComponentIds: [],
+          }
+        );
       } else if (state.selectedComponentId) {
         state.removeComponent(state.selectedComponentId);
       }
@@ -631,6 +1198,9 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         {
           selectedComponentId:
             get().selectedComponentId === id ? null : get().selectedComponentId,
+          selectedComponentIds: get().selectedComponentIds.filter(
+            (cid) => cid !== id
+          ),
         }
       );
     },
@@ -677,23 +1247,67 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       const state = get();
       const curr = state.project;
 
-      // Auto-pick smart color if drawing from AVO PROBE or GND/VCC
+      // Auto-pick smart color if drawing from AVO PROBE, DC Supply, or Breadboard Power Rails
       let wireColor = color ?? state.selectedWireColor;
       if (!color) {
+        const isPosRail = (a: WireAnchor) =>
+          a.kind === "hole" &&
+          (a.holeId.startsWith("tp") || a.holeId.startsWith("bp"));
+        const isNegRail = (a: WireAnchor) =>
+          a.kind === "hole" &&
+          (a.holeId.startsWith("tm") || a.holeId.startsWith("bm"));
+
         if (from.kind === "pin" && from.pinId === "red") wireColor = "#DC2626";
         else if (from.kind === "pin" && from.pinId === "black") wireColor = "#111827";
         else if (to.kind === "pin" && to.pinId === "red") wireColor = "#DC2626";
         else if (to.kind === "pin" && to.pinId === "black") wireColor = "#111827";
         else if (
-          (from.kind === "pin" && from.pinId === "neg") ||
-          (to.kind === "pin" && to.pinId === "neg")
+          (from.kind === "pin" && from.pinId === "ch1") ||
+          (to.kind === "pin" && to.pinId === "ch1")
+        ) {
+          wireColor = "#F59E0B";
+        } else if (
+          (from.kind === "pin" && from.pinId === "ch2") ||
+          (to.kind === "pin" && to.pinId === "ch2")
+        ) {
+          wireColor = "#10B981";
+        } else if (
+          (from.kind === "pin" &&
+            (from.pinId === "neg" ||
+              from.pinId === "gnd" ||
+              from.pinId === "gnd_top" ||
+              from.pinId === "com")) ||
+          (to.kind === "pin" &&
+            (to.pinId === "neg" ||
+              to.pinId === "gnd" ||
+              to.pinId === "gnd_top" ||
+              to.pinId === "com")) ||
+          isNegRail(from) ||
+          isNegRail(to)
         ) {
           wireColor = "#111827";
         } else if (
-          (from.kind === "pin" && from.pinId === "pos") ||
-          (to.kind === "pin" && to.pinId === "pos")
+          (from.kind === "pin" &&
+            (from.pinId === "pos" ||
+              from.pinId === "vcc" ||
+              from.pinId === "v5" ||
+              from.pinId === "v33" ||
+              from.pinId === "vin")) ||
+          (to.kind === "pin" &&
+            (to.pinId === "pos" ||
+              to.pinId === "vcc" ||
+              to.pinId === "v5" ||
+              to.pinId === "v33" ||
+              to.pinId === "vin")) ||
+          isPosRail(from) ||
+          isPosRail(to)
         ) {
           wireColor = "#EF4444";
+        } else if (
+          (from.kind === "pin" && from.pinId === "sig") ||
+          (to.kind === "pin" && to.pinId === "sig")
+        ) {
+          wireColor = "#F59E0B";
         }
       }
 
@@ -703,11 +1317,14 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         to,
         color: wireColor,
       };
-      // Each multimeter probe jack (red/black) supports 1 active probe lead at a time
+      // Each multimeter probe jack (red/black) or oscilloscope probe jack (ch1/ch2) supports 1 active probe lead at a time
       const isAvoAnchor = (a: WireAnchor) => {
         if (a.kind !== "pin") return false;
         const c = curr.components.find((comp) => comp.id === a.componentId);
-        return c?.type === "avo-probe" && (a.pinId === "red" || a.pinId === "black");
+        return (
+          (c?.type === "avo-probe" && (a.pinId === "red" || a.pinId === "black")) ||
+          (c?.type === "oscilloscope" && (a.pinId === "ch1" || a.pinId === "ch2"))
+        );
       };
       const cleanWires = curr.wires.filter((w) => {
         if (isAvoAnchor(from) && (sameAnchor(w.from, from) || sameAnchor(w.to, from))) {
@@ -724,7 +1341,12 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           wires: [...cleanWires, newWire],
           updatedAt: Date.now(),
         },
-        { selectedWireId: newWire.id, selectedComponentId: null }
+        {
+          selectedWireId: newWire.id,
+          selectedComponentId: null,
+          selectedComponentIds: [],
+          lastAddedWireId: newWire.id,
+        }
       );
     },
 
@@ -802,15 +1424,59 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     cancelPendingWire: () => set({ pendingWireStart: null }),
 
-    setAvometerMode: (mode) => {
+    setAvometerMode: (mode, avoCompId) => {
       const state = get();
+      const curr = state.project;
+      const avoComps = curr.components.filter((c) => c.type === "avo-probe");
+      const selectedIsAvo = Boolean(
+        state.selectedComponentId &&
+          avoComps.some((c) => c.id === state.selectedComponentId)
+      );
+      const targetId =
+        avoCompId ??
+        (selectedIsAvo ? state.selectedComponentId : avoComps[0]?.id);
+
+      const nextComponents = targetId
+        ? curr.components.map((c) => {
+            if (c.type !== "avo-probe") return c;
+            if (c.id === targetId) {
+              return { ...c, props: { ...c.props, avometerMode: mode } };
+            }
+            if (c.props.avometerMode === undefined) {
+              return {
+                ...c,
+                props: { ...c.props, avometerMode: state.avometerMode },
+              };
+            }
+            return c;
+          })
+        : curr.components;
+
+      const nextGlobalMode =
+        !targetId || targetId === avoComps[0]?.id ? mode : state.avometerMode;
+      const nextProject: CircuitProject =
+        nextComponents === curr.components
+          ? curr
+          : {
+              ...curr,
+              components: nextComponents,
+              updatedAt: Date.now(),
+            };
+
       const sim = simulateCircuit(
-        state.project.components,
-        state.project.wires,
-        mode,
+        nextProject.components,
+        nextProject.wires,
+        nextGlobalMode,
         state.masterPowerOn
       );
-      set({ avometerMode: mode, simulation: sim });
+      set({
+        project: nextProject,
+        avometerMode: nextGlobalMode,
+        simulation: sim,
+      });
+      if (nextProject !== curr) {
+        scheduleAutoSave(nextProject, (ts) => set({ lastSavedAt: ts }));
+      }
     },
 
     setMasterPowerOn: (on) => {
@@ -827,6 +1493,9 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     toggleXrayMode: () => set((s) => ({ xrayMode: !s.xrayMode })),
     toggleBreadboardLock: () =>
       set((s) => ({ breadboardLocked: !s.breadboardLocked })),
+    toggleCanvasLock: () => set((s) => ({ canvasLocked: !s.canvasLocked })),
+    toggleShowWireLabels: () =>
+      set((s) => ({ showWireLabels: !s.showWireLabels })),
     toggleShowCurrentFlow: () =>
       set((s) => ({ showCurrentFlow: !s.showCurrentFlow })),
     setCurrentFlowMode: (mode) => set({ currentFlowMode: mode }),
@@ -838,20 +1507,29 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     setCompactViewport: (compact) =>
       set((s) => {
-        if (compact && s.leftSidebarOpen && s.rightDrawerOpen) {
+        if (compact && s.leftSidebarOpen && (s.rightDrawerOpen || s.codeDrawerOpen)) {
           // On <1280px, enforce mutual exclusivity
-          return { isCompactViewport: compact, rightDrawerOpen: false };
+          return {
+            isCompactViewport: compact,
+            rightDrawerOpen: false,
+            codeDrawerOpen: false,
+          };
         }
         return { isCompactViewport: compact };
       }),
+
+    setMobileViewport: (mobile) => set({ isMobileViewport: mobile }),
 
     toggleLeftSidebar: () =>
       set((s) => {
         const next = !s.leftSidebarOpen;
         return {
           leftSidebarOpen: next,
+          zenMode: false,
           rightDrawerOpen:
             next && s.isCompactViewport ? false : s.rightDrawerOpen,
+          codeDrawerOpen:
+            next && s.isCompactViewport ? false : s.codeDrawerOpen,
         };
       }),
 
@@ -860,23 +1538,185 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         const next = !s.rightDrawerOpen;
         return {
           rightDrawerOpen: next,
+          codeDrawerOpen: next ? false : s.codeDrawerOpen,
+          zenMode: false,
           leftSidebarOpen:
             next && s.isCompactViewport ? false : s.leftSidebarOpen,
         };
       }),
 
-    toggleBottomDock: () => set((s) => ({ bottomDockOpen: !s.bottomDockOpen })),
+    toggleCodeDrawer: () =>
+      set((s) => {
+        const next = !s.codeDrawerOpen;
+        let detectedBoard = s.codeBoardType;
+        let detectedTargetId = s.codeTargetMcuId;
+        if (next) {
+          const mcus = s.project.components.filter(
+            (c) => c.type === "arduino-uno" || c.type === "esp32-devkit"
+          );
+          const selectedMcu = mcus.find((c) => c.id === s.selectedComponentId);
+          if (selectedMcu) {
+            detectedBoard = selectedMcu.type as "arduino-uno" | "esp32-devkit";
+            detectedTargetId = selectedMcu.id;
+          } else if (mcus.length > 0 && !mcus.some((c) => c.id === s.codeTargetMcuId)) {
+            detectedBoard = mcus[0].type as "arduino-uno" | "esp32-devkit";
+            detectedTargetId = mcus[0].id;
+          }
+        }
+        return {
+          codeDrawerOpen: next,
+          rightDrawerOpen: next ? false : s.rightDrawerOpen,
+          codeBoardType: detectedBoard,
+          codeTargetMcuId: detectedTargetId,
+          zenMode: false,
+          leftSidebarOpen:
+            next && s.isCompactViewport ? false : s.leftSidebarOpen,
+        };
+      }),
+
+    setCodeDrawerOpen: (open) =>
+      set((s) => ({
+        codeDrawerOpen: open,
+        rightDrawerOpen: open ? false : s.rightDrawerOpen,
+        leftSidebarOpen:
+          open && s.isCompactViewport ? false : s.leftSidebarOpen,
+      })),
+
+    openCodeEditorForMcu: (compId, board) =>
+      set((s) => ({
+        codeDrawerOpen: true,
+        rightDrawerOpen: false,
+        codeTargetMcuId: compId,
+        codeBoardType: board,
+        zenMode: false,
+        leftSidebarOpen: s.isCompactViewport ? false : s.leftSidebarOpen,
+      })),
+
+    setCodeDrawerWidth: (width) =>
+      set({
+        codeDrawerWidth: Math.max(320, Math.min(760, Math.round(width))),
+      }),
+
+    setCodeBoardType: (board) => set({ codeBoardType: board }),
+
+    setCodeRunning: (running) => set({ codeRunning: running }),
+
+    toggleBottomDock: () =>
+      set((s) => {
+        const next = !(s.avometerOpen || s.safetyLogOpen);
+        return {
+          avometerOpen: next,
+          safetyLogOpen: next,
+          bottomDockOpen: next,
+          zenMode: false,
+        };
+      }),
+
+    toggleAvometerOpen: () =>
+      set((s) => {
+        const nextAvo = !s.avometerOpen;
+        return {
+          avometerOpen: nextAvo,
+          bottomDockOpen: nextAvo || s.safetyLogOpen,
+          zenMode: false,
+        };
+      }),
+
+    toggleOscilloscopeOpen: () =>
+      set((s) => ({
+        oscilloscopeOpen: !s.oscilloscopeOpen,
+        zenMode: false,
+      })),
+
+    toggleSafetyLogOpen: () =>
+      set((s) => {
+        const nextLog = !s.safetyLogOpen;
+        return {
+          safetyLogOpen: nextLog,
+          bottomDockOpen: s.avometerOpen || nextLog,
+          zenMode: false,
+        };
+      }),
+
+    setLeftSidebarWidth: (width) =>
+      set({
+        leftSidebarWidth: Math.max(236, Math.min(440, Math.round(width))),
+      }),
+
+    setRightDrawerWidth: (width) =>
+      set({
+        rightDrawerWidth: Math.max(260, Math.min(520, Math.round(width))),
+      }),
+
+    setBottomDockHeight: (height) =>
+      set({
+        bottomDockHeight: Math.max(76, Math.min(260, Math.round(height))),
+      }),
+
+    setAvometerHeight: (height) =>
+      set({
+        avometerHeight: Math.max(148, Math.min(360, Math.round(height))),
+      }),
+
+    setOscilloscopeHeight: (height) =>
+      set({
+        oscilloscopeHeight: Math.max(156, Math.min(340, Math.round(height))),
+      }),
+
+    setAvometerSplitPct: (pct) =>
+      set({
+        avometerSplitPct: Math.max(28, Math.min(72, Math.round(pct))),
+      }),
+
+    toggleZenMode: () =>
+      set((s) => {
+        if (!s.zenMode) {
+          return {
+            zenMode: true,
+            zenSnapshot: {
+              left: s.leftSidebarOpen,
+              right: s.rightDrawerOpen,
+              avo: s.avometerOpen,
+              log: s.safetyLogOpen,
+            },
+            leftSidebarOpen: false,
+            rightDrawerOpen: false,
+            codeDrawerOpen: false,
+            avometerOpen: false,
+            safetyLogOpen: false,
+            bottomDockOpen: false,
+          };
+        }
+        const snap = s.zenSnapshot ?? {
+          left: true,
+          right: false,
+          avo: true,
+          log: true,
+        };
+        return {
+          zenMode: false,
+          zenSnapshot: null,
+          leftSidebarOpen: snap.left,
+          rightDrawerOpen: snap.right,
+          avometerOpen: snap.avo,
+          safetyLogOpen: snap.log,
+          bottomDockOpen: snap.avo || snap.log,
+        };
+      }),
 
     setLeftSidebarOpen: (open) =>
       set((s) => ({
         leftSidebarOpen: open,
         rightDrawerOpen:
           open && s.isCompactViewport ? false : s.rightDrawerOpen,
+        codeDrawerOpen:
+          open && s.isCompactViewport ? false : s.codeDrawerOpen,
       })),
 
     setRightDrawerOpen: (open) =>
       set((s) => ({
         rightDrawerOpen: open,
+        codeDrawerOpen: open ? false : s.codeDrawerOpen,
         leftSidebarOpen:
           open && s.isCompactViewport ? false : s.leftSidebarOpen,
       })),
@@ -884,8 +1724,11 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     loadProjectData: (project) => {
       commitProject(project, {
         selectedComponentId: null,
+        selectedComponentIds: [],
         selectedWireId: null,
         pendingWireStart: null,
+        lastAddedWireId: null,
+        visualRotationAngles: {},
       });
     },
 
@@ -893,8 +1736,11 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       const starter = createStarterProject();
       commitProject(starter, {
         selectedComponentId: null,
+        selectedComponentIds: [],
         selectedWireId: null,
         pendingWireStart: null,
+        lastAddedWireId: null,
+        visualRotationAngles: {},
         masterPowerOn: true,
       });
     },
@@ -903,8 +1749,11 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
       const demo = createLogicAndDemoProject();
       commitProject(demo, {
         selectedComponentId: null,
+        selectedComponentIds: [],
         selectedWireId: null,
         pendingWireStart: null,
+        lastAddedWireId: null,
+        visualRotationAngles: {},
         masterPowerOn: true,
       });
     },
@@ -916,12 +1765,17 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           ...curr,
           components: curr.components.filter((c) => c.type === "breadboard-400" || c.type === "breadboard-830").slice(0, 1),
           wires: [],
+          notes: [],
           updatedAt: Date.now(),
         },
         {
           selectedComponentId: null,
+          selectedComponentIds: [],
           selectedWireId: null,
+          selectedNoteId: null,
           pendingWireStart: null,
+          lastAddedWireId: null,
+          visualRotationAngles: {},
         }
       );
     },

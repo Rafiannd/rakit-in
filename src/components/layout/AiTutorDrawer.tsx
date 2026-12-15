@@ -1,133 +1,409 @@
 "use client";
 
-import React from "react";
-import { BookOpen, Bot, Cpu, Lock, Sparkles, X } from "lucide-react";
+import React, { useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
+import {
+  AlertTriangle,
+  Bot,
+  CheckCircle2,
+  Cpu,
+  Lightbulb,
+  Send,
+  Trash2,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { getQuestById } from "@/data/quests";
+import { analyzeCircuitWithCbm } from "@/engine/cbmTutor";
+import {
+  GENTLE_SPRING,
+  ICON_TAP,
+  SNAPPY_SPRING,
+  TACTILE_HOVER,
+  TACTILE_TAP,
+} from "@/lib/motion";
+import { useIsClient } from "@/lib/useIsClient";
 import { useCircuitStore } from "@/store/useCircuitStore";
+import { useQuestStore } from "@/store/useQuestStore";
+
+const QUICK_PROMPTS = [
+  "LED mati?",
+  "Hitung R 5V",
+  "Pin IC 74LS",
+];
+
+function renderFormattedText(text: string): React.ReactNode {
+  // Safely render **bold**, *italic*, and `inline code` without dangerouslySetInnerHTML
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+  const lines = text.split("\n");
+  return lines.map((line, lineIdx) => {
+    const parts = line.split(tokenRegex);
+    return (
+      <React.Fragment key={lineIdx}>
+        {parts.map((part, pIdx) => {
+          if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+            return (
+              <strong key={pIdx} className="font-bold">
+                {part.slice(2, -2)}
+              </strong>
+            );
+          }
+          if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+            return (
+              <code
+                key={pIdx}
+                className="rounded bg-slate-200/80 px-1 py-0.5 font-mono text-xs dark:bg-slate-800"
+              >
+                {part.slice(1, -1)}
+              </code>
+            );
+          }
+          if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+            return (
+              <em key={pIdx} className="italic">
+                {part.slice(1, -1)}
+              </em>
+            );
+          }
+          return <React.Fragment key={pIdx}>{part}</React.Fragment>;
+        })}
+        {lineIdx < lines.length - 1 && <br />}
+      </React.Fragment>
+    );
+  });
+}
 
 export function AiTutorDrawer() {
+  const mounted = useIsClient();
+  const [input, setInput] = useState("");
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
   const rightDrawerOpen = useCircuitStore((s) => s.rightDrawerOpen);
   const setRightDrawerOpen = useCircuitStore((s) => s.setRightDrawerOpen);
+  const rightDrawerWidth = useCircuitStore((s) => s.rightDrawerWidth);
+  const setRightDrawerWidth = useCircuitStore((s) => s.setRightDrawerWidth);
+  const isMobileViewport = useCircuitStore((s) => s.isMobileViewport);
   const project = useCircuitStore((s) => s.project);
   const simulation = useCircuitStore((s) => s.simulation);
+  const [isResizing, setIsResizing] = useState(false);
 
-  if (!rightDrawerOpen) return null;
+  const activeQuestId = useQuestStore((s) => s.activeQuestId);
+  const validationResult = useQuestStore((s) => s.validationResult);
+  const tutorMessages = useQuestStore((s) => s.tutorMessages);
+  const tutorLoading = useQuestStore((s) => s.tutorLoading);
+  const isOnline = useQuestStore((s) => s.isOnline);
+  const effectiveOnline = mounted ? isOnline : true;
+  const geminiStatus = useQuestStore((s) => s.geminiStatus);
+  const askTutor = useQuestStore((s) => s.askTutor);
+  const requestCbmHint = useQuestStore((s) => s.requestCbmHint);
+  const clearTutorMessages = useQuestStore((s) => s.clearTutorMessages);
+
+  const activeQuest = getQuestById(activeQuestId) ?? null;
+
+  const cbmDiagnosis = useMemo(
+    () =>
+      analyzeCircuitWithCbm(project, simulation, activeQuest, validationResult),
+    [project, simulation, activeQuest, validationResult]
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = input.trim();
+    if (!q || tutorLoading) return;
+    setInput("");
+    await askTutor(q);
+    setTimeout(() => scrollEndRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
+  };
+
+  const handleQuickPrompt = async (prompt: string) => {
+    if (tutorLoading) return;
+    await askTutor(prompt);
+    setTimeout(() => scrollEndRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
+  };
+
+  const handleStartResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = rightDrawerWidth;
+    setIsResizing(true);
+
+    const onMove = (moveEvt: PointerEvent) => {
+      setRightDrawerWidth(startW + (startX - moveEvt.clientX));
+    };
+    const onUp = () => {
+      setIsResizing(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  const asideStyle: React.CSSProperties = isMobileViewport
+    ? {
+        width: "min(92vw, 350px)",
+        transform: rightDrawerOpen
+          ? "translate3d(0, 0, 0)"
+          : "translate3d(110%, 0, 0)",
+        opacity: rightDrawerOpen ? 1 : 0,
+        pointerEvents: rightDrawerOpen ? "auto" : "none",
+        transition:
+          "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out",
+        willChange: "transform, opacity",
+      }
+    : {
+        width: rightDrawerOpen ? rightDrawerWidth : 0,
+        marginLeft: rightDrawerOpen ? 8 : 0,
+        opacity: rightDrawerOpen ? 1 : 0,
+        borderWidth: rightDrawerOpen ? 1 : 0,
+        pointerEvents: rightDrawerOpen ? "auto" : "none",
+        transition: isResizing
+          ? "none"
+          : "width 300ms cubic-bezier(0.22, 1, 0.36, 1), margin-left 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out, border-width 300ms cubic-bezier(0.22, 1, 0.36, 1)",
+        willChange: "width, opacity",
+      };
 
   return (
     <aside
-      className="fixed md:relative top-14 md:top-0 right-0 bottom-0 z-30 md:z-auto shadow-2xl md:shadow-none shrink-0 flex w-72 sm:w-80 flex-col border-l border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#334155] dark:bg-[#1E293B]"
-      aria-label="Panel Tutor AI Rakit.in"
+      inert={!rightDrawerOpen || undefined}
+      aria-hidden={!rightDrawerOpen}
+      style={asideStyle}
+      className="g-panel-shadow fixed md:relative top-[54px] sm:top-[60px] md:top-0 right-2 md:right-0 bottom-2 md:bottom-0 z-40 md:z-auto shrink-0 flex overflow-hidden rounded-3xl border border-[#DADCE0] bg-[#EEF2F6] dark:border-[#3C4043] dark:bg-[#1E1F20]"
+      aria-label="Panel Tutor AI Hibrida Rakit.in"
     >
+      {/* Left-edge Resize Handle (Desktop/Tablet) */}
+      <div
+        onPointerDown={handleStartResize}
+        onDoubleClick={() => setRightDrawerWidth(340)}
+        title="Seret untuk mengatur lebar panel Tutor AI (klik 2× untuk reset)"
+        className="hidden md:flex w-2 shrink-0 cursor-col-resize items-center justify-center hover:bg-[#1A73E8]/15 dark:hover:bg-[#8AB4F8]/15"
+      >
+        <span className="h-10 w-0.5 rounded-full bg-[#CBD5E1] dark:bg-[#3C4043]" />
+      </div>
+
+      <div
+        style={{
+          width: isMobileViewport
+            ? "min(92vw, 350px)"
+            : Math.max(250, rightDrawerWidth - 8),
+          transform:
+            !isMobileViewport && !rightDrawerOpen
+              ? "translate3d(14px, 0, 0)"
+              : "translate3d(0, 0, 0)",
+          transition: isResizing
+            ? "none"
+            : "transform 300ms cubic-bezier(0.22, 1, 0.36, 1)",
+          willChange: "transform",
+        }}
+        className="flex h-full min-w-0 shrink-0 flex-col overflow-hidden"
+      >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[#E2E8F0] px-3.5 py-2.5 dark:border-[#334155]">
-        <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+      <div className="flex items-center justify-between border-b border-[#DADCE0] px-4 py-2.5 dark:border-[#3C4043]">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#1A73E8] text-white dark:bg-[#8AB4F8] dark:text-[#131314]">
             <Bot className="h-4 w-4" />
           </div>
-          <div>
-            <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-              Tutor AI Rakit.in
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="truncate font-display text-sm tracking-tight text-[#202124] uppercase dark:text-[#E8EAED]">
+              TUTOR AI
             </h2>
-            <p className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
-              Kerangka Fase 1 • Siap Fase 2
-            </p>
+            {!effectiveOnline ? (
+              <WifiOff
+                className="h-3.5 w-3.5 shrink-0 text-[#F9AB00]"
+                aria-label="Mode Offline"
+              />
+            ) : (
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  geminiStatus === "fallback" ? "bg-[#34A853]" : "bg-[#1A73E8]"
+                }`}
+                title={geminiStatus === "fallback" ? "Offline CBM" : "Online + CBM"}
+              />
+            )}
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setRightDrawerOpen(false)}
-          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-          aria-label="Tutup panel Tutor AI"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={clearTutorMessages}
+            className="g-btn inline-flex h-8 w-8 items-center justify-center rounded-full text-[#5F6368] hover:bg-white hover:text-[#202124] dark:text-[#9AA0A6] dark:hover:bg-[#282A2C] dark:hover:text-[#E8EAED]"
+            title="Bersihkan riwayat chat"
+            aria-label="Bersihkan riwayat chat"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setRightDrawerOpen(false)}
+            className="g-btn inline-flex h-8 w-8 items-center justify-center rounded-full text-[#5F6368] hover:bg-white dark:text-[#9AA0A6] dark:hover:bg-[#282A2C]"
+            aria-label="Tutup panel Tutor AI"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Body */}
+      {/* Scrollable Body: Live CBM Summary + Socratic Chat */}
       <div className="rakit-scroll flex-1 space-y-3 overflow-y-auto p-3.5">
-        {/* Phase 2 Notice Card */}
-        <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 dark:border-blue-900/60 dark:bg-blue-950/30">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-blue-800 dark:text-blue-200">
-            <Sparkles className="h-4 w-4" />
-            <span>Pendamping Belajar Interaktif</span>
+        {/* Layer 1: Live CBM Offline Diagnosis (Elevated Google Card) */}
+        <div className="rounded-2xl border border-[#DADCE0] bg-white p-3 shadow-xs dark:border-[#3C4043] dark:bg-[#282A2C]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold tracking-widest text-[#5F6368] uppercase dark:text-[#9AA0A6]">
+              <Cpu className="h-3.5 w-3.5 text-[#1A73E8] dark:text-[#8AB4F8]" />
+              <span>DIAGNOSIS</span>
+            </div>
           </div>
-          <p className="mt-1 text-[11px] leading-relaxed text-blue-900/80 dark:text-blue-200/80">
-            Pada <strong>Fase 2</strong>, panel ini akan terhubung ke Route
-            Handler <code className="rounded bg-white/70 px-1 dark:bg-slate-900">/api/ai-guide</code>{" "}
-            untuk membimbingmu menganalisis rangkaian secara langsung. Untuk
-            sementara, seluruh simulasi berjalan 100% offline di perangkatmu.
-          </p>
+
+          {cbmDiagnosis.hits.length === 0 ? (
+            <div className="mt-2 flex items-start gap-2 rounded-xl border border-[#81C995] bg-[#E6F4EA] p-2.5 text-xs text-[#137333] dark:border-[#1E8E3E]/60 dark:bg-[#133622] dark:text-[#C4EED0]">
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#1E8E3E] dark:text-[#81C995]" />
+              <span>{cbmDiagnosis.nextSocraticPrompt}</span>
+            </div>
+          ) : (
+            <div className="mt-2 space-y-2">
+              {cbmDiagnosis.hits.slice(0, 1).map((hit) => (
+                <div
+                  key={hit.id}
+                  className={`rounded-xl border p-2.5 text-xs ${
+                    hit.severity === "error"
+                      ? "border-[#F6AEA9] bg-[#FCE8E6] text-[#A50E0E] dark:border-[#D93025]/50 dark:bg-[#4D1A17] dark:text-[#FAD2CF]"
+                      : hit.severity === "warning"
+                        ? "border-[#FDE293] bg-[#FEF7E0] text-[#B06000] dark:border-[#F9AB00]/50 dark:bg-[#3D2E05] dark:text-[#FEF7E0]"
+                        : "border-[#AECBFA] bg-[#E8F0FE] text-[#174EA6] dark:border-[#004A77] dark:bg-[#004A77]/50 dark:text-[#D3E3FD]"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{hit.title}</span>
+                  </div>
+                  <p className="mt-1 leading-snug opacity-95">
+                    {hit.socraticQuestion}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Live Local Context Snapshot */}
-        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#334155] dark:bg-[#0F172A]">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            <Cpu className="h-3.5 w-3.5" />
-            <span>Ringkasan Rangkaian Lokal</span>
-          </div>
-          <dl className="mt-2 grid grid-cols-2 gap-2 text-xs">
-            <div className="rounded-lg bg-white p-2 dark:bg-slate-800">
-              <dt className="text-[10px] text-slate-500 dark:text-slate-400">
-                Komponen
-              </dt>
-              <dd className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                {project.components.length}
-              </dd>
-            </div>
-            <div className="rounded-lg bg-white p-2 dark:bg-slate-800">
-              <dt className="text-[10px] text-slate-500 dark:text-slate-400">
-                Kabel Jumper
-              </dt>
-              <dd className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                {project.wires.length}
-              </dd>
-            </div>
-            <div className="col-span-2 rounded-lg bg-white p-2 dark:bg-slate-800">
-              <dt className="text-[10px] text-slate-500 dark:text-slate-400">
-                Status Keamanan
-              </dt>
-              <dd className="font-semibold text-slate-800 dark:text-slate-100">
-                {simulation.diagnostics.length === 0
-                  ? "Aman — siap dieksplorasi"
-                  : `${simulation.diagnostics.length} catatan di Safety Log`}
-              </dd>
-            </div>
-          </dl>
-        </div>
+        {/* Conversation Feed */}
+        <div className="space-y-2.5">
+          {tutorMessages.map((msg) => {
+            const isUser = msg.role === "user";
+            return (
+              <motion.div
+                key={msg.id}
+                initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={GENTLE_SPRING}
+                className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
+              >
+                <div
+                  className={`max-w-[92%] rounded-3xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-line ${
+                    isUser
+                      ? "bg-[#1A73E8] text-white dark:bg-[#8AB4F8] dark:text-[#131314]"
+                      : "border border-[#DADCE0] bg-white text-[#202124] shadow-2xs dark:border-[#3C4043] dark:bg-[#282A2C] dark:text-[#E8EAED]"
+                  }`}
+                >
+                  {!isUser && msg.layer && (
+                    <span
+                      className={`mb-1 inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                        msg.layer === "gemini-online"
+                          ? "bg-[#E8F0FE] text-[#174EA6] dark:bg-[#1F334D] dark:text-[#8AB4F8]"
+                          : msg.layer === "rag-guardrail"
+                            ? "bg-[#FEF7E0] text-[#B06000] dark:bg-[#3D2E05] dark:text-[#FDD663]"
+                            : "bg-[#EEF2F6] text-[#5F6368] dark:bg-[#1E1F20] dark:text-[#9AA0A6]"
+                      }`}
+                    >
+                      {msg.layer === "gemini-online"
+                        ? "GEMINI"
+                        : msg.layer === "rag-guardrail"
+                          ? "BATASAN RAG"
+                          : "OFFLINE"}
+                    </span>
+                  )}
+                  <div className="break-words">{renderFormattedText(msg.content)}</div>
+                </div>
+              </motion.div>
+            );
+          })}
 
-        {/* Offline Quick Reference Tips */}
-        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#334155] dark:bg-[#0F172A]">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            <BookOpen className="h-3.5 w-3.5" />
-            <span>Panduan Cepat Offline</span>
-          </div>
-          <ul className="mt-2 space-y-2 text-[11px] leading-snug text-slate-600 dark:text-slate-300">
-            <li>
-              <strong>Hukum Ohm:</strong>{" "}
-              <code className="font-mono">I = (V_sumber - V_LED) / R</code>.
-              Untuk 5V dan LED merah (2V) dengan resistor 220 Ω, arusnya ~13.6 mA.
-            </li>
-            <li>
-              <strong>Batas LED:</strong> Arus di atas <strong>25 mA</strong>{" "}
-              membuat LED gosong. Gunakan resistor minimal 220 Ω pada 5V.
-            </li>
-            <li>
-              <strong>IC TTL 74LS:</strong> Selalu sambungkan{" "}
-              <strong>Pin 14 (+5V)</strong> dan <strong>Pin 7 (GND)</strong>.
-              Untuk pull-down input, gunakan resistor{" "}
-              <strong>≤ 1 kΩ</strong> (10 kΩ terlalu besar untuk TTL!).
-            </li>
-          </ul>
+          {tutorLoading && (
+            <div className="flex items-start">
+              <div className="rounded-3xl border border-[#DADCE0] bg-[#F1F3F4] px-3.5 py-2 text-xs text-[#5F6368] dark:border-[#3C4043] dark:bg-[#282A2C] dark:text-[#9AA0A6]">
+                Menganalisis...
+              </div>
+            </div>
+          )}
+          <div ref={scrollEndRef} />
         </div>
       </div>
 
-      {/* Disabled Scaffold Chat Footer */}
-      <div className="border-t border-[#E2E8F0] p-3 dark:border-[#334155]">
-        <div className="flex items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-500 dark:border-slate-600 dark:bg-slate-800/60 dark:text-slate-400">
-          <Lock className="h-3.5 w-3.5 shrink-0" />
-          <span>Tanya Tutor AI (/api/ai-guide) aktif di Fase 2</span>
+      {/* Quick Prompts + Icon-Only Lightbulb Beside Prompts + Chat Input */}
+      <div className="space-y-2 border-t border-[#DADCE0] p-3 dark:border-[#3C4043]">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {QUICK_PROMPTS.map((qp) => (
+              <motion.button
+                key={qp}
+                type="button"
+                whileHover={TACTILE_HOVER}
+                whileTap={TACTILE_TAP}
+                transition={SNAPPY_SPRING}
+                disabled={tutorLoading}
+                onClick={() => void handleQuickPrompt(qp)}
+                className="g-btn whitespace-nowrap rounded-full border border-[#DADCE0] bg-white px-2 py-1 font-mono text-[10.5px] font-medium text-[#202124] hover:border-[#AECBFA] hover:bg-[#E8F0FE] hover:text-[#174EA6] disabled:opacity-50 dark:border-[#3C4043] dark:bg-[#282A2C] dark:text-[#E8EAED] dark:hover:border-[#8AB4F8]"
+              >
+                {qp}
+              </motion.button>
+            ))}
+          </div>
+
+          <motion.button
+            type="button"
+            whileHover={TACTILE_HOVER}
+            whileTap={ICON_TAP}
+            transition={SNAPPY_SPRING}
+            onClick={() => {
+              requestCbmHint();
+              setTimeout(
+                () => scrollEndRef.current?.scrollIntoView({ behavior: "smooth" }),
+                50
+              );
+            }}
+            className="g-btn inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[#F9AB00] bg-[#FBBC04] text-[#202124] shadow-[0_2px_0_#B06000] hover:bg-[#F9AB00] dark:border-[#FDD663]/80 dark:text-[#131314]"
+            title="Minta Petunjuk Rangkaian"
+            aria-label="Petunjuk Tutor AI"
+          >
+            <Lightbulb className="h-3.5 w-3.5" />
+          </motion.button>
         </div>
+
+        <form onSubmit={handleSubmit} className="flex items-center gap-2">
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Tanya tentang rangkaianmu..."
+            className="min-h-[40px] flex-1 rounded-full border border-[#DADCE0] bg-white px-4 text-sm text-[#202124] shadow-2xs placeholder:text-[#5F6368] focus:border-[#1A73E8] focus:outline-none dark:border-[#3C4043] dark:bg-[#282A2C] dark:text-[#E8EAED] dark:placeholder:text-[#9AA0A6] dark:focus:border-[#8AB4F8]"
+          />
+          <motion.button
+            type="submit"
+            whileHover={TACTILE_HOVER}
+            whileTap={ICON_TAP}
+            transition={SNAPPY_SPRING}
+            disabled={!input.trim() || tutorLoading}
+            className="g-btn inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#1A73E8] text-white hover:bg-[#1765CC] disabled:opacity-50 dark:bg-[#8AB4F8] dark:text-[#131314]"
+            aria-label="Kirim pertanyaan ke Tutor AI"
+          >
+            <Send className="h-4 w-4" />
+          </motion.button>
+        </form>
       </div>
+          </div>
     </aside>
   );
 }

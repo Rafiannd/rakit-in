@@ -26,6 +26,7 @@ export interface PinHoleMatch {
 export function isBreadboardMountableType(type: ComponentType): boolean {
   const def = COMPONENT_CATALOG[type];
   if (!def) return false;
+  if (type === "servo-sg90" || type === "dc-motor") return false;
   return (
     def.category === "passive" ||
     def.category === "io" ||
@@ -172,20 +173,34 @@ export function findSmartComponentPlacement(
     };
   }
 
-  // 2. Non-mountable components (power supplies, batteries, multimeter): dock neatly on the left
+  // 2. Non-mountable components (power supplies, batteries, multimeter, MCU, servo, motor): dock neatly beside or below breadboard
   if (!isBreadboardMountableType(type) || breadboards.length === 0) {
     const primaryBb = breadboards[0];
+    const primaryBbWidth = primaryBb
+      ? (COMPONENT_CATALOG[primaryBb.type]?.width ?? BB_400_WIDTH)
+      : BB_400_WIDTH;
     const baseLeftX = primaryBb
       ? Math.max(32, snapToGrid(primaryBb.x - def.width - 48))
       : 112;
     const startY = primaryBb ? primaryBb.y : 128;
+
+    // Microcontrollers (Arduino / ESP32) dock cleanly below or left of the breadboard
+    if (primaryBb && def.category === "microcontroller") {
+      const belowY = snapToGrid(primaryBb.y + 304 + 28);
+      for (let stepX = 0; stepX < 4; stepX++) {
+        const cx = snapToGrid(primaryBb.x + stepX * (def.width + 24));
+        if (!hasComponentOverlap(cx, belowY, def.width, def.height, components, false, 8)) {
+          return { x: cx, y: belowY };
+        }
+      }
+    }
 
     for (let colTry = 0; colTry < 4; colTry++) {
       const cx =
         colTry === 0
           ? baseLeftX
           : primaryBb
-            ? snapToGrid(primaryBb.x + BB_400_WIDTH + 32 + (colTry - 1) * (def.width + 16))
+            ? snapToGrid(primaryBb.x + primaryBbWidth + 32 + (colTry - 1) * (def.width + 16))
             : snapToGrid(112 + colTry * 144);
       for (let rowStep = 0; rowStep < 8; rowStep++) {
         const cy = snapToGrid(startY + rowStep * 48);

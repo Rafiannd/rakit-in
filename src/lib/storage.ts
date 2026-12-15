@@ -91,6 +91,45 @@ export async function getActiveOrLatestProject(): Promise<CircuitProject | undef
   return all.length > 0 ? all[all.length - 1] : undefined;
 }
 
+export async function saveFreeLabProjectId(id: string): Promise<void> {
+  if (typeof window === "undefined") return;
+  const db = await getDB();
+  await db.put("meta", { key: "freeLabProjectId", value: id });
+}
+
+export async function getFreeLabProjectId(): Promise<string | undefined> {
+  if (typeof window === "undefined") return undefined;
+  const db = await getDB();
+  const entry = await db.get("meta", "freeLabProjectId");
+  return entry?.value;
+}
+
+export async function markQuestCompleted(
+  questId: string,
+  scorePercent: number
+): Promise<LearningProgress> {
+  const existing = await loadProgress();
+  const completed = existing.completedExperiments.includes(questId)
+    ? existing.completedExperiments
+    : [...existing.completedExperiments, questId];
+  const prevScores = existing.questScores ?? {};
+  const bestScore = Math.max(prevScores[questId] ?? 0, scorePercent);
+  return saveProgress({
+    completedExperiments: completed,
+    questScores: {
+      ...prevScores,
+      [questId]: bestScore,
+    },
+  });
+}
+
+export async function resetCampaignProgress(): Promise<LearningProgress> {
+  return saveProgress({
+    completedExperiments: [],
+    questScores: {},
+  });
+}
+
 export async function listProjects(): Promise<CircuitProject[]> {
   if (typeof window === "undefined") return [];
   const db = await getDB();
@@ -200,6 +239,20 @@ export function parseImportedProjectJson(rawText: string): CircuitProject {
     );
   }
 
+  const validNotes = Array.isArray(candidate.notes)
+    ? candidate.notes.filter(
+        (n) =>
+          n &&
+          typeof n === "object" &&
+          typeof n.id === "string" &&
+          typeof n.x === "number" &&
+          Number.isFinite(n.x) &&
+          typeof n.y === "number" &&
+          Number.isFinite(n.y) &&
+          typeof n.text === "string"
+      )
+    : undefined;
+
   return {
     id:
       typeof candidate.id === "string" && candidate.id.trim()
@@ -213,7 +266,258 @@ export function parseImportedProjectJson(rawText: string): CircuitProject {
       typeof candidate.description === "string" ? candidate.description : "",
     components: candidate.components,
     wires: candidate.wires,
+    ...(validNotes && validNotes.length > 0 ? { notes: validNotes } : {}),
     updatedAt: Date.now(),
     version: 1,
   };
+}
+
+export interface ExportedProgressPayload {
+  schema: "rakit-in-progress-v1";
+  exportedAt: string;
+  progress: LearningProgress;
+  questCircuits?: CircuitProject[];
+}
+
+export function exportProgressToJson(
+  progress: LearningProgress,
+  questCircuits: CircuitProject[] = []
+): string {
+  const payload: ExportedProgressPayload = {
+    schema: "rakit-in-progress-v1",
+    exportedAt: new Date().toISOString(),
+    progress: {
+      ...progress,
+      id: DEFAULT_PROGRESS_ID,
+      questScores: { ...(progress.questScores ?? {}) },
+    },
+    questCircuits: questCircuits.filter((c) => c.id.startsWith("quest-")),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function downloadProgressJson(
+  progress: LearningProgress,
+  questCircuits: CircuitProject[] = []
+): void {
+  const json = exportProgressToJson(progress, questCircuits);
+  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `progres-misi-rakitin-${dateStamp}.rakitin-progress.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function sanitizeLearningProgress(raw: Record<string, unknown>): LearningProgress {
+  const rawCompleted = Array.isArray(raw.completedExperiments)
+    ? raw.completedExperiments
+    : [];
+  const completedExperiments = Array.from(
+    new Set(
+      rawCompleted.filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0
+      )
+    )
+  );
+
+  const questScores: Record<string, number> = {};
+  if (raw.questScores && typeof raw.questScores === "object") {
+    for (const [k, v] of Object.entries(
+      raw.questScores as Record<string, unknown>
+    )) {
+      if (typeof k === "string" && k.trim() && typeof v === "number" && Number.isFinite(v)) {
+        questScores[k] = Math.max(0, Math.min(100, Math.round(v)));
+      }
+    }
+  }
+
+  const totalSimulationsRun =
+    typeof raw.totalSimulationsRun === "number" &&
+    Number.isFinite(raw.totalSimulationsRun) &&
+    raw.totalSimulationsRun >= 0
+      ? Math.floor(raw.totalSimulationsRun)
+      : 0;
+
+  const safetyWarningsResolved =
+    typeof raw.safetyWarningsResolved === "number" &&
+    Number.isFinite(raw.safetyWarningsResolved) &&
+    raw.safetyWarningsResolved >= 0
+      ? Math.floor(raw.safetyWarningsResolved)
+      : 0;
+
+  const lastActivityAt =
+    typeof raw.lastActivityAt === "number" && Number.isFinite(raw.lastActivityAt)
+      ? raw.lastActivityAt
+      : Date.now();
+
+  return {
+    id: DEFAULT_PROGRESS_ID,
+    completedExperiments,
+    questScores,
+    totalSimulationsRun,
+    safetyWarningsResolved,
+    lastActivityAt,
+  };
+}
+
+export function parseImportedProgressJson(rawText: string): {
+  progress: LearningProgress;
+  questCircuits: CircuitProject[];
+  exportedAt?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error("File backup JSON tidak valid atau rusak.");
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Format backup progres Rakit.in tidak dikenali.");
+  }
+
+  const obj = parsed as Record<string, unknown>;
+
+  if (
+    obj.schema === "rakit-in-v1" ||
+    (!("progress" in obj) &&
+      !("completedExperiments" in obj) &&
+      Array.isArray(obj.components) &&
+      Array.isArray(obj.wires))
+  ) {
+    throw new Error(
+      "File ini adalah proyek rangkaian, bukan backup progres misi. Gunakan fitur Impor JSON proyek."
+    );
+  }
+
+  const rawProgress =
+    obj.progress && typeof obj.progress === "object"
+      ? (obj.progress as Record<string, unknown>)
+      : obj;
+
+  if (!Array.isArray(rawProgress.completedExperiments)) {
+    throw new Error(
+      "File tidak memiliki data progres misi (completedExperiments) yang valid."
+    );
+  }
+
+  const progress = sanitizeLearningProgress(rawProgress);
+
+  const rawCircuits = Array.isArray(obj.questCircuits) ? obj.questCircuits : [];
+  const questCircuits: CircuitProject[] = [];
+  for (const item of rawCircuits) {
+    if (!item || typeof item !== "object") continue;
+    const c = item as Record<string, unknown>;
+    if (
+      typeof c.id === "string" &&
+      c.id.startsWith("quest-") &&
+      Array.isArray(c.components) &&
+      Array.isArray(c.wires)
+    ) {
+      questCircuits.push({
+        id: c.id,
+        name:
+          typeof c.name === "string" && c.name.trim() ? c.name : c.id,
+        description: typeof c.description === "string" ? c.description : "",
+        components: c.components as CircuitProject["components"],
+        wires: c.wires as CircuitProject["wires"],
+        updatedAt: Date.now(),
+        version: 1,
+      });
+    }
+  }
+
+  return {
+    progress,
+    questCircuits,
+    exportedAt:
+      typeof obj.exportedAt === "string" ? obj.exportedAt : undefined,
+  };
+}
+
+export function mergeLearningProgress(
+  current: LearningProgress,
+  incoming: LearningProgress,
+  mode: "merge" | "replace"
+): LearningProgress {
+  const normalizedIncoming = sanitizeLearningProgress(
+    incoming as unknown as Record<string, unknown>
+  );
+
+  if (mode === "replace") {
+    return {
+      ...normalizedIncoming,
+      id: DEFAULT_PROGRESS_ID,
+      lastActivityAt: Date.now(),
+    };
+  }
+
+  const completedExperiments = Array.from(
+    new Set([
+      ...current.completedExperiments,
+      ...normalizedIncoming.completedExperiments,
+    ])
+  );
+
+  const questScores: Record<string, number> = {
+    ...(current.questScores ?? {}),
+  };
+  for (const [qid, score] of Object.entries(
+    normalizedIncoming.questScores ?? {}
+  )) {
+    questScores[qid] = Math.max(questScores[qid] ?? 0, score);
+  }
+
+  return {
+    id: DEFAULT_PROGRESS_ID,
+    completedExperiments,
+    questScores,
+    totalSimulationsRun: Math.max(
+      current.totalSimulationsRun ?? 0,
+      normalizedIncoming.totalSimulationsRun ?? 0
+    ),
+    safetyWarningsResolved: Math.max(
+      current.safetyWarningsResolved ?? 0,
+      normalizedIncoming.safetyWarningsResolved ?? 0
+    ),
+    lastActivityAt: Date.now(),
+  };
+}
+
+export async function listQuestCircuits(): Promise<CircuitProject[]> {
+  if (typeof window === "undefined") return [];
+  const all = await listProjects();
+  return all.filter((p) => p.id.startsWith("quest-"));
+}
+
+export async function restoreProgressBackup(
+  parsed: {
+    progress: LearningProgress;
+    questCircuits: CircuitProject[];
+  },
+  mode: "merge" | "replace"
+): Promise<{ progress: LearningProgress; restoredCircuitCount: number }> {
+  const existing = await loadProgress();
+  const merged = mergeLearningProgress(existing, parsed.progress, mode);
+  const saved = await saveProgress(merged);
+
+  let restoredCircuitCount = 0;
+  if (typeof window !== "undefined" && parsed.questCircuits.length > 0) {
+    const db = await getDB();
+    for (const circuit of parsed.questCircuits) {
+      if (!circuit.id.startsWith("quest-")) continue;
+      await db.put("projects", {
+        ...circuit,
+        updatedAt: Date.now(),
+      });
+      restoredCircuitCount += 1;
+    }
+  }
+
+  return { progress: saved, restoredCircuitCount };
 }

@@ -11,6 +11,21 @@ const DIGIT_COLORS: string[] = [
   "#F8FAFC", // 9: White
 ];
 
+const HEX_COLOR_NAMES_ID: Record<string, string> = {
+  "#1E293B": "Hitam",
+  "#78350F": "Cokelat",
+  "#DC2626": "Merah",
+  "#EA580C": "Oranye",
+  "#EAB308": "Kuning",
+  "#16A34A": "Hijau",
+  "#2563EB": "Biru",
+  "#9333EA": "Ungu",
+  "#64748B": "Abu-abu",
+  "#F8FAFC": "Putih",
+  "#D97706": "Emas",
+  "#CBD5E1": "Perak",
+};
+
 const MULTIPLIER_COLORS: Record<number, string> = {
   [-2]: "#CBD5E1", // Silver (0.01)
   [-1]: "#D97706", // Gold (0.1)
@@ -51,6 +66,16 @@ export function getResistorColorBands(
     MULTIPLIER_COLORS[clampedMult] ?? "#1E293B",
     "#D97706", // Gold +-5%
   ];
+}
+
+export function getResistorColorBandDetails(
+  ohms: number
+): { hex: string; name: string }[] {
+  const bands = getResistorColorBands(ohms);
+  return bands.map((hex) => ({
+    hex,
+    name: HEX_COLOR_NAMES_ID[hex] ?? "Hitam",
+  }));
 }
 
 export function formatOhms(ohms: number): string {

@@ -14,6 +14,8 @@ export interface MnaSolveOptions {
   avoBlackNode?: number;
   /** If true, insert 0.05 Ohm shunt between AVO Red & Black */
   ammeterMode?: boolean;
+  /** Optional list of per-Avometer mA DC shunts for multi-multimeter circuits */
+  ammeterShunts?: { id: string; redNode: number; blackNode: number }[];
   /** Driven digital logic outputs from logicEvaluator */
   logicDrives?: LogicOutputDrive;
   /** Powered TTL IC IDs (for input pull-up stage modeling) */
@@ -27,6 +29,7 @@ export interface MnaSolveOutput {
   supplyCurrents: Record<string, number>; // Amps
   wireCurrents: Record<string, number>; // Amps (+ means from -> to)
   avoAmmeterCurrentAmps: number;
+  avoAmmeterCurrents: Record<string, number>;
   ohmMeasuredOhms: number | null;
 }
 
@@ -36,6 +39,41 @@ const SUPPLY_R_INT = 0.05; // 50 mOhm internal resistance prevents singular matr
 const AMMETER_R_SHUNT = 0.05; // 50 mOhm shunt
 const SWITCH_R_ON = 0.01;
 const BUZZER_R_FWD = 250;
+const SEVEN_SEG_IDS = ["a", "b", "c", "d", "e", "f", "g"] as const;
+const ARDUINO_DIGITAL_PINS = [
+  "d13",
+  "d12",
+  "d11",
+  "d10",
+  "d9",
+  "d8",
+  "d7",
+  "d6",
+  "d5",
+  "d3",
+] as const;
+const ARDUINO_ANALOG_PINS = ["a0", "a1", "a2", "a3"] as const;
+const ESP32_DIGITAL_PINS = [
+  "gpio2",
+  "gpio4",
+  "gpio5",
+  "gpio18",
+  "gpio19",
+  "gpio21",
+  "gpio22",
+  "gpio23",
+  "gpio13",
+  "gpio14",
+  "gpio25",
+  "gpio26",
+  "gpio27",
+] as const;
+const ESP32_ANALOG_PINS = ["gpio32", "gpio33", "gpio34"] as const;
+
+export function getLdrResistance(lightLevel: number | undefined): number {
+  const clamped = Math.max(0, Math.min(1, lightLevel ?? 0.5));
+  return Math.round(500 + Math.pow(1 - clamped, 2) * 99_500);
+}
 
 export function getLedForwardVoltage(color: LedColor | undefined): number {
   switch (color) {
@@ -127,6 +165,7 @@ export function solveMnaDc(
       supplyCurrents: {},
       wireCurrents: {},
       avoAmmeterCurrentAmps: 0,
+      avoAmmeterCurrents: {},
       ohmMeasuredOhms: null,
     };
   }
@@ -202,7 +241,16 @@ export function solveMnaDc(
     }
 
     // 2. Avometer shunt or Ohmmeter test current
-    if (
+    if (options.ammeterShunts && options.ammeterShunts.length > 0) {
+      for (const shunt of options.ammeterShunts) {
+        stampConductance(
+          A,
+          shunt.redNode,
+          shunt.blackNode,
+          1 / AMMETER_R_SHUNT
+        );
+      }
+    } else if (
       options.ammeterMode &&
       options.avoRedNode !== undefined &&
       options.avoBlackNode !== undefined
@@ -254,6 +302,142 @@ export function solveMnaDc(
         case "resistor": {
           const r = Math.max(0.1, comp.props.resistance ?? 220);
           stampConductance(A, nodeOf("p1"), nodeOf("p2"), 1 / r);
+          break;
+        }
+
+        case "ldr": {
+          const r = getLdrResistance(comp.props.lightLevel);
+          stampConductance(A, nodeOf("p1"), nodeOf("p2"), 1 / r);
+          break;
+        }
+
+        case "capacitor": {
+          stampConductance(A, nodeOf("pos"), nodeOf("neg"), 1e-7);
+          break;
+        }
+
+        case "dc-motor": {
+          stampConductance(A, nodeOf("pos"), nodeOf("neg"), 1 / 25);
+          break;
+        }
+
+        case "servo-sg90": {
+          const nVcc = nodeOf("vcc");
+          const nGnd = nodeOf("gnd");
+          const nSig = nodeOf("sig");
+          const vSup = lastVoltages[nVcc] - lastVoltages[nGnd];
+          stampConductance(A, nVcc, nGnd, vSup >= 3.0 ? 1 / 250 : 1e-6);
+          stampConductance(A, nSig, nGnd, 1e-6);
+          break;
+        }
+
+        case "ultrasonic-hcsr04": {
+          const nVcc = nodeOf("vcc");
+          const nGnd = nodeOf("gnd");
+          const nEcho = nodeOf("echo");
+          const vSup = lastVoltages[nVcc] - lastVoltages[nGnd];
+          if (vSup >= 3.5 && !options.ohmTestMode) {
+            stampConductance(A, nVcc, nGnd, 1 / 330);
+            const dist = Math.max(2, Math.min(400, comp.props.distanceCm ?? 50));
+            const echoV = (dist / 400) * 5.0;
+            const gEcho = 1 / 100;
+            stampConductance(A, nEcho, nGnd, gEcho);
+            stampCurrentSource(b, nGnd, nEcho, echoV * gEcho);
+          } else {
+            stampConductance(A, nVcc, nGnd, 1e-6);
+          }
+          break;
+        }
+
+        case "arduino-uno": {
+          if (options.ohmTestMode || comp.props.enabled === false) break;
+          const nGnd = nodeOf("gnd");
+          const gSup = 1 / SUPPLY_R_INT;
+          stampConductance(A, nodeOf("v5"), nGnd, gSup);
+          stampCurrentSource(b, nGnd, nodeOf("v5"), 5.0 * gSup);
+          stampConductance(A, nodeOf("v33"), nGnd, gSup);
+          stampCurrentSource(b, nGnd, nodeOf("v33"), 3.3 * gSup);
+
+          const gGpio = 1 / 40;
+          const outputs = comp.props.gpioOutputs ?? {};
+          const modes = comp.props.gpioModes ?? {};
+          const pwmOutputs = comp.props.pwmOutputs ?? {};
+          for (const pinId of ARDUINO_DIGITAL_PINS) {
+            const nPin = nodeOf(pinId);
+            const mode = modes[pinId] ?? "OUTPUT";
+            if (mode === "INPUT") {
+              stampConductance(A, nPin, nGnd, 1e-7);
+              continue;
+            }
+            if (mode === "INPUT_PULLUP") {
+              const gPullUp = 1 / 20_000;
+              stampConductance(A, nPin, nGnd, gPullUp);
+              stampCurrentSource(b, nGnd, nPin, 5.0 * gPullUp);
+              continue;
+            }
+            const pwmVal =
+              pwmOutputs[pinId] ??
+              (pinId === "d9" ? (comp.props.pwmDuty ?? 0.5) : undefined);
+            if (pwmVal !== undefined) {
+              const duty = Math.max(0, Math.min(1, pwmVal));
+              stampConductance(A, nPin, nGnd, gGpio);
+              if (duty > 0) stampCurrentSource(b, nGnd, nPin, 5.0 * duty * gGpio);
+            } else {
+              const high = outputs[pinId] ?? pinId === "d13";
+              stampConductance(A, nPin, nGnd, gGpio);
+              if (high) stampCurrentSource(b, nGnd, nPin, 5.0 * gGpio);
+            }
+          }
+
+          for (const pinId of ARDUINO_ANALOG_PINS) {
+            stampConductance(A, nodeOf(pinId), nGnd, 1e-7);
+          }
+          break;
+        }
+
+        case "esp32-devkit": {
+          if (options.ohmTestMode || comp.props.enabled === false) break;
+          const nGnd = nodeOf("gnd");
+          const gSup = 1 / SUPPLY_R_INT;
+          stampConductance(A, nodeOf("vin"), nGnd, gSup);
+          stampCurrentSource(b, nGnd, nodeOf("vin"), 5.0 * gSup);
+          stampConductance(A, nodeOf("v33"), nGnd, gSup);
+          stampCurrentSource(b, nGnd, nodeOf("v33"), 3.3 * gSup);
+
+          const gGpio = 1 / 40;
+          const outputs = comp.props.gpioOutputs ?? {};
+          const modes = comp.props.gpioModes ?? {};
+          const pwmOutputs = comp.props.pwmOutputs ?? {};
+          for (const pinId of ESP32_DIGITAL_PINS) {
+            const nPin = nodeOf(pinId);
+            const mode = modes[pinId] ?? "OUTPUT";
+            if (mode === "INPUT") {
+              stampConductance(A, nPin, nGnd, 1e-7);
+              continue;
+            }
+            if (mode === "INPUT_PULLUP") {
+              const gPullUp = 1 / 45_000;
+              stampConductance(A, nPin, nGnd, gPullUp);
+              stampCurrentSource(b, nGnd, nPin, 3.3 * gPullUp);
+              continue;
+            }
+            const pwmVal =
+              pwmOutputs[pinId] ??
+              (pinId === "gpio18" ? (comp.props.pwmDuty ?? 0.5) : undefined);
+            if (pwmVal !== undefined) {
+              const duty = Math.max(0, Math.min(1, pwmVal));
+              stampConductance(A, nPin, nGnd, gGpio);
+              if (duty > 0) stampCurrentSource(b, nGnd, nPin, 3.3 * duty * gGpio);
+            } else {
+              const high = outputs[pinId] ?? pinId === "gpio2";
+              stampConductance(A, nPin, nGnd, gGpio);
+              if (high) stampCurrentSource(b, nGnd, nPin, 3.3 * gGpio);
+            }
+          }
+
+          for (const pinId of ESP32_ANALOG_PINS) {
+            stampConductance(A, nodeOf(pinId), nGnd, 1e-7);
+          }
           break;
         }
 
@@ -323,6 +507,43 @@ export function solveMnaDc(
             stampCurrentSource(b, nk, na, vf * gOn);
           } else {
             stampConductance(A, na, nk, 1e-9);
+          }
+          break;
+        }
+
+        case "rgb-led": {
+          const nk = nodeOf("k");
+          const channels: { pin: "r" | "g" | "b"; vf: number }[] = [
+            { pin: "r", vf: 2.0 },
+            { pin: "g", vf: 3.0 },
+            { pin: "b", vf: 3.0 },
+          ];
+          for (const ch of channels) {
+            const na = nodeOf(ch.pin);
+            const isOn = diodeOn.get(`${comp.id}:${ch.pin}`) ?? false;
+            if (isOn) {
+              const gOn = 1 / 10.0;
+              stampConductance(A, na, nk, gOn);
+              stampCurrentSource(b, nk, na, ch.vf * gOn);
+            } else {
+              stampConductance(A, na, nk, 1e-9);
+            }
+          }
+          break;
+        }
+
+        case "seven-segment": {
+          const nk = nodeOf("com");
+          for (const seg of SEVEN_SEG_IDS) {
+            const na = nodeOf(seg);
+            const isOn = diodeOn.get(`${comp.id}:${seg}`) ?? false;
+            if (isOn) {
+              const gOn = 1 / 10.0;
+              stampConductance(A, na, nk, gOn);
+              stampCurrentSource(b, nk, na, 2.0 * gOn);
+            } else {
+              stampConductance(A, na, nk, 1e-9);
+            }
           }
           break;
         }
@@ -438,6 +659,35 @@ export function solveMnaDc(
           diodeOn.set(comp.id, shouldBeOn);
           stateChanged = true;
         }
+      } else if (comp.type === "rgb-led") {
+        const vk = voltages[nodeOf("k")];
+        const channels: { pin: "r" | "g" | "b"; vf: number }[] = [
+          { pin: "r", vf: 2.0 },
+          { pin: "g", vf: 3.0 },
+          { pin: "b", vf: 3.0 },
+        ];
+        for (const ch of channels) {
+          const va = voltages[nodeOf(ch.pin)];
+          const key = `${comp.id}:${ch.pin}`;
+          const wasOn = diodeOn.get(key) ?? false;
+          const shouldBeOn = va - vk > ch.vf + 1e-4;
+          if (shouldBeOn !== wasOn) {
+            diodeOn.set(key, shouldBeOn);
+            stateChanged = true;
+          }
+        }
+      } else if (comp.type === "seven-segment") {
+        const vk = voltages[nodeOf("com")];
+        for (const seg of SEVEN_SEG_IDS) {
+          const va = voltages[nodeOf(seg)];
+          const key = `${comp.id}:${seg}`;
+          const wasOn = diodeOn.get(key) ?? false;
+          const shouldBeOn = va - vk > 2.0 + 1e-4;
+          if (shouldBeOn !== wasOn) {
+            diodeOn.set(key, shouldBeOn);
+            stateChanged = true;
+          }
+        }
       } else if (comp.type === "transistor-2n2222") {
         const vb = voltages[nodeOf("b")];
         const ve = voltages[nodeOf("e")];
@@ -492,6 +742,27 @@ export function solveMnaDc(
       const rOn = comp.type === "diode-1n4007" ? 1.0 : 10.0;
       const isOn = diodeOn.get(comp.id) ?? false;
       diodeCurrents[comp.id] = isOn ? Math.max(0, (va - vk - vf) / rOn) : 0;
+    } else if (comp.type === "rgb-led") {
+      const vk = lastVoltages[nodeOf("k")];
+      const channels: { pin: "r" | "g" | "b"; vf: number }[] = [
+        { pin: "r", vf: 2.0 },
+        { pin: "g", vf: 3.0 },
+        { pin: "b", vf: 3.0 },
+      ];
+      for (const ch of channels) {
+        const key = `${comp.id}:${ch.pin}`;
+        const va = lastVoltages[nodeOf(ch.pin)];
+        const isOn = diodeOn.get(key) ?? false;
+        diodeCurrents[key] = isOn ? Math.max(0, (va - vk - ch.vf) / 10.0) : 0;
+      }
+    } else if (comp.type === "seven-segment") {
+      const vk = lastVoltages[nodeOf("com")];
+      for (const seg of SEVEN_SEG_IDS) {
+        const key = `${comp.id}:${seg}`;
+        const va = lastVoltages[nodeOf(seg)];
+        const isOn = diodeOn.get(key) ?? false;
+        diodeCurrents[key] = isOn ? Math.max(0, (va - vk - 2.0) / 10.0) : 0;
+      }
     } else if (comp.type === "transistor-2n2222") {
       const vb = lastVoltages[nodeOf("b")];
       const vc = lastVoltages[nodeOf("c")];
@@ -526,8 +797,18 @@ export function solveMnaDc(
     }
   }
 
+  const avoAmmeterCurrents: Record<string, number> = {};
   let avoAmmeterCurrentAmps = 0;
-  if (
+  if (options.ammeterShunts && options.ammeterShunts.length > 0) {
+    for (const shunt of options.ammeterShunts) {
+      const amps =
+        (lastVoltages[shunt.redNode] - lastVoltages[shunt.blackNode]) /
+        AMMETER_R_SHUNT;
+      avoAmmeterCurrents[shunt.id] = amps;
+    }
+    avoAmmeterCurrentAmps =
+      avoAmmeterCurrents[options.ammeterShunts[0].id] ?? 0;
+  } else if (
     options.ammeterMode &&
     options.avoRedNode !== undefined &&
     options.avoBlackNode !== undefined
@@ -554,6 +835,7 @@ export function solveMnaDc(
     supplyCurrents,
     wireCurrents,
     avoAmmeterCurrentAmps,
+    avoAmmeterCurrents,
     ohmMeasuredOhms,
   };
 }

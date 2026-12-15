@@ -19,7 +19,8 @@ export function runSafetyChecker(
   avometer: AvometerReading,
   activeSupplyOn: boolean,
   oscillating: boolean,
-  resistorStates: Record<string, ResistorSimState> = {}
+  resistorStates: Record<string, ResistorSimState> = {},
+  avometerStates: Record<string, AvometerReading> = {}
 ): SafetyDiagnostic[] {
   const diagnostics: SafetyDiagnostic[] = [];
 
@@ -48,8 +49,23 @@ export function runSafetyChecker(
     }
   }
 
-  // 2. Ammeter placed in parallel with voltage source
-  if (avometer.status === "overload") {
+  // 2. Ammeter placed in parallel with voltage source (per-Avometer)
+  const avoEntries = Object.entries(avometerStates);
+  if (avoEntries.length > 0) {
+    for (const [avoId, reading] of avoEntries) {
+      if (reading.status === "overload") {
+        diagnostics.push({
+          id: `avo-overload-${avoId}`,
+          code: "AVO_PARALLEL_AMMETER",
+          severity: "error",
+          componentId: avoId,
+          title: "Ammeter Kelebihan Arus!",
+          message:
+            "Mode mA DC dipasang paralel langsung ke sumber tegangan. Pindahkan probe agar terpasang SERI dengan beban.",
+        });
+      }
+    }
+  } else if (avometer.status === "overload") {
     diagnostics.push({
       id: "avo-overload",
       code: "AVO_PARALLEL_AMMETER",

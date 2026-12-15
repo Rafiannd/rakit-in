@@ -115,6 +115,11 @@ export function buildNetlist(
       uf.union(`pin:${comp.id}:1a`, `pin:${comp.id}:1b`);
       uf.union(`pin:${comp.id}:2a`, `pin:${comp.id}:2b`);
     }
+
+    // Internal microcontroller GND rail bridge between top & bottom GND headers
+    if (comp.type === "arduino-uno" || comp.type === "esp32-devkit") {
+      uf.union(`pin:${comp.id}:gnd`, `pin:${comp.id}:gnd_top`);
+    }
   }
 
   // 2. Register wire endpoints (and union breadboard hole endpoints with their internal strips)
@@ -165,7 +170,7 @@ export function buildNetlist(
     allAnchorKeys.push(w.fromKey, w.toKey);
   }
 
-  // Choose preferred ground root: negative pin of enabled dc-supply / battery, else IC pin 7
+  // Choose preferred ground root: negative pin of enabled dc-supply / battery, else MCU GND, else IC pin 7
   let preferredGroundKey: string | null = null;
   for (const comp of components) {
     if (
@@ -176,6 +181,17 @@ export function buildNetlist(
     ) {
       preferredGroundKey = `pin:${comp.id}:neg`;
       break;
+    }
+  }
+  if (!preferredGroundKey) {
+    for (const comp of components) {
+      if (
+        (comp.type === "arduino-uno" || comp.type === "esp32-devkit") &&
+        comp.props.enabled !== false
+      ) {
+        preferredGroundKey = `pin:${comp.id}:gnd`;
+        break;
+      }
     }
   }
   if (!preferredGroundKey) {

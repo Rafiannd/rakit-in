@@ -64,9 +64,12 @@ export function computeAvometerReading(
   netlist: Netlist,
   normalSolve: MnaSolveOutput,
   ohmSolve: MnaSolveOutput | null,
-  activeSupplyOn: boolean
+  activeSupplyOn: boolean,
+  targetAvoComp?: PlacedComponent,
+  ammeterCurrentOverrideAmps?: number
 ): AvometerReading {
-  const avoComp = components.find((c) => c.type === "avo-probe");
+  const avoComp =
+    targetAvoComp ?? components.find((c) => c.type === "avo-probe");
   const redConn = describeProbeConnection("red", avoComp, wires, netlist);
   const blackConn = describeProbeConnection("black", avoComp, wires, netlist);
 
@@ -110,7 +113,8 @@ export function computeAvometerReading(
   }
 
   if (mode === "mADC") {
-    const ma = normalSolve.avoAmmeterCurrentAmps * 1000;
+    const ma =
+      (ammeterCurrentOverrideAmps ?? normalSolve.avoAmmeterCurrentAmps) * 1000;
     if (Math.abs(ma) > 500) {
       return {
         mode,

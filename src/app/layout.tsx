@@ -1,7 +1,20 @@
 import type { Metadata, Viewport } from "next";
+import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import "./globals.css";
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  weight: ["400", "500", "600", "700", "800"],
+  subsets: ["latin"],
+  variable: "--font-plus-jakarta",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  weight: ["400", "500", "600", "700"],
+  subsets: ["latin"],
+  variable: "--font-jetbrains-mono",
+});
 
 export const metadata: Metadata = {
   title: "Rakit.in — Simulator Elektronika",
@@ -16,7 +29,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#2563EB",
+  themeColor: "#1A73E8",
   width: "device-width",
   initialScale: 1,
 };
@@ -30,9 +43,9 @@ export default function RootLayout({
     <html
       lang="id"
       suppressHydrationWarning
-      className="h-full antialiased"
+      className={`${plusJakartaSans.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
-      <body className="h-full overflow-hidden bg-[#F8FAFC] font-sans text-slate-900 dark:bg-[#0F172A] dark:text-slate-100">
+      <body className="h-full overflow-hidden bg-[#F1F3F4] font-sans text-[#202124] dark:bg-[#131314] dark:text-[#E3E3E3]">
         <ThemeProvider>
           <ServiceWorkerRegister />
           {children}

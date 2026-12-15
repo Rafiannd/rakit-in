@@ -7,8 +7,13 @@
  */
 
 import React from "react";
+import { motion } from "motion/react";
 import { COMPONENT_CATALOG } from "@/data/componentCatalog";
+import { getLdrResistance } from "@/engine/mnaSolver";
+import { getPinWorldCoords } from "@/lib/breadboardMath";
+import { GENTLE_SPRING, SNAPPY_SPRING } from "@/lib/motion";
 import { formatOhms, getResistorColorBands } from "@/lib/resistorColors";
+import type { ColorblindMode } from "@/store/useQuestStore";
 import type {
   AvometerMode,
   PlacedComponent,
@@ -21,7 +26,11 @@ interface ComponentSvgProps {
   simulation: SimulationResult;
   masterPowerOn: boolean;
   avometerMode?: AvometerMode;
+  avoIndex?: number;
   isSelected: boolean;
+  visualRotationDeg?: number;
+  snapPulseToken?: number;
+  colorblindMode?: ColorblindMode;
   pendingWireStart: WireAnchor | null;
   onSelectAndDragStart: (e: React.PointerEvent<SVGGElement>) => void;
   onPinClick: (e: React.MouseEvent | React.PointerEvent, pinId: string) => void;
@@ -51,7 +60,11 @@ export const ComponentSvg = React.memo(function ComponentSvg({
   simulation,
   masterPowerOn,
   avometerMode = "VDC",
+  avoIndex,
   isSelected,
+  visualRotationDeg,
+  snapPulseToken,
+  colorblindMode = "off",
   pendingWireStart,
   onSelectAndDragStart,
   onPinClick,
@@ -66,14 +79,10 @@ export const ComponentSvg = React.memo(function ComponentSvg({
     rotation: component.rotation,
   };
 
-  let rotTransform = "";
-  if (rotation === 90) {
-    rotTransform = `translate(${height}, 0) rotate(90)`;
-  } else if (rotation === 180) {
-    rotTransform = `translate(${width}, ${height}) rotate(180)`;
-  } else if (rotation === 270) {
-    rotTransform = `translate(0, ${width}) rotate(270)`;
-  }
+  const isPortrait = rotation === 90 || rotation === 270;
+  const pivotX = isPortrait ? height / 2 : width / 2;
+  const pivotY = isPortrait ? width / 2 : height / 2;
+  const targetDeg = visualRotationDeg ?? rotation;
 
   const uid = component.id;
 
@@ -309,14 +318,38 @@ export const ComponentSvg = React.memo(function ComponentSvg({
               <rect x={10.69} y={0} width={1} height={3} fill={bands[3]} clipPath={`url(#res-clip-${uid})`} />
               <path d={bodyPath} fill={`url(#res-grad-${uid})`} pointerEvents="none" />
             </g>
+            {colorblindMode !== "off" && (
+              <rect
+                x={20}
+                y={22}
+                width={56}
+                height={13}
+                rx={4}
+                fill="#0F172A"
+                fillOpacity={0.86}
+                stroke="#F8FAFC"
+                strokeWidth={0.75}
+                pointerEvents="none"
+              />
+            )}
             <text
               x={48}
               y={32}
               textAnchor="middle"
               fontSize={isOverheated ? 8.5 : 9}
               fontWeight="bold"
-              fill={isOverheated ? "#EA580C" : "#475569"}
-              className={isOverheated ? undefined : "dark:fill-slate-300"}
+              fill={
+                colorblindMode !== "off"
+                  ? "#F8FAFC"
+                  : isOverheated
+                    ? "#EA580C"
+                    : "#475569"
+              }
+              className={
+                colorblindMode !== "off" || isOverheated
+                  ? undefined
+                  : "dark:fill-slate-300"
+              }
             >
               {isOverheated && rState
                 ? `${formatOhms(ohms)} • ${rState.powerWatts.toFixed(2)}W`
@@ -330,11 +363,23 @@ export const ComponentSvg = React.memo(function ComponentSvg({
         const wiper = component.props.wiper ?? 0.5;
         const totalR = component.props.resistance ?? 10_000;
         const knobDeg = -135 + wiper * 270;
+        const describeArc = (startDeg: number, endDeg: number, radius: number) => {
+          const rad = (deg: number) => ((deg - 90) * Math.PI) / 180;
+          const x1 = radius * Math.cos(rad(startDeg));
+          const y1 = radius * Math.sin(rad(startDeg));
+          const x2 = radius * Math.cos(rad(endDeg));
+          const y2 = radius * Math.sin(rad(endDeg));
+          const largeArc = Math.abs(endDeg - startDeg) > 180 ? 1 : 0;
+          return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+        };
+        const trackPath = describeArc(-135, 135, 8.2);
+        const activeSweep = wiper > 0.01 ? describeArc(-135, knobDeg, 8.2) : "";
+
         return (
           <g>
             {/* Leads down to (16,48), (32,48), (48,48) */}
             <path d="M16 40v8 M32 40v8 M48 40v8" stroke="#94a3b8" strokeWidth={2.5} />
-            {/* Wokwi potentiometer scaled cleanly above pins */}
+            {/* Interactive rotary potentiometer scaled cleanly above pins */}
             <g transform="translate(10, 2) scale(2.2)">
               <rect
                 x={0.15}
@@ -354,9 +399,42 @@ export const ComponentSvg = React.memo(function ComponentSvg({
                 <ellipse cx={17.97} cy={18.47} rx={0.99} ry={0.96} />
                 <ellipse cx={18.07} cy={1.91} rx={0.99} ry={0.96} />
               </g>
-              <ellipse cx={9.95} cy={8.06} rx={6.6} ry={6.58} fill="#c3c2c3" />
-              <g transform={`rotate(${knobDeg} 9.95 8.06)`}>
-                <rect x={9.65} y={1.9} width={0.65} height={3.5} rx={0.2} fill="#1e293b" />
+
+              {/* Dynamic progress track arc + interactive spring-animated knob */}
+              <g
+                transform="translate(9.95, 8.06)"
+                data-actuator="pot-knob"
+                className="cursor-ew-resize"
+              >
+                <circle cx={0} cy={0} r={8.6} fill="transparent" />
+                <path
+                  d={trackPath}
+                  fill="none"
+                  stroke="#0284C7"
+                  strokeOpacity={0.28}
+                  strokeWidth={1.05}
+                  strokeLinecap="round"
+                />
+                {activeSweep && (
+                  <path
+                    d={activeSweep}
+                    fill="none"
+                    stroke="#38BDF8"
+                    strokeWidth={1.2}
+                    strokeLinecap="round"
+                  />
+                )}
+                <ellipse cx={0} cy={0} rx={6.6} ry={6.58} fill="#cbd5e1" stroke="#64748b" strokeWidth={0.35} />
+                <motion.g
+                  initial={false}
+                  animate={{ rotate: knobDeg }}
+                  transition={SNAPPY_SPRING}
+                  style={{ transformOrigin: "0px 0px" }}
+                >
+                  <circle cx={0} cy={0} r={4.8} fill="#e2e8f0" stroke="#94a3b8" strokeWidth={0.35} />
+                  <circle cx={0} cy={-3.6} r={0.55} fill="#0f172a" />
+                  <rect x={-0.65} y={-5.6} width={1.3} height={4.4} rx={0.45} fill="#1A73E8" />
+                </motion.g>
               </g>
             </g>
             <text x={32} y={59} textAnchor="middle" fontSize={8} fontWeight="bold" fill="#64748B">
@@ -561,6 +639,7 @@ export const ComponentSvg = React.memo(function ComponentSvg({
                 d="m14.173 13.001v-5.9126c0-3.9132-3.168-7.0884-7.0855-7.0884-3.9125 0-7.0877 3.1694-7.0877 7.0884v13.649c1.4738 1.651 4.0968 2.7526 7.0877 2.7526 4.6195 0 8.3686-2.6179 8.3686-5.8594v-1.5235c-7.4e-4 -1.1426-0.47444-2.2039-1.283-3.1061z"
                 fill={isBurned ? "#1C1917" : isLit ? palette.light : palette.body}
                 opacity={isBurned ? 0.92 : isLit ? 0.78 : 0.45}
+                style={{ transition: "opacity 220ms ease-out, fill 220ms ease-out" }}
                 stroke={isSelected ? "#2563EB" : isBurned ? "#EA580C" : isLit ? palette.body : "none"}
                 strokeWidth={isSelected || isBurned ? 0.9 : isLit ? 0.45 : 0}
               />
@@ -569,30 +648,29 @@ export const ComponentSvg = React.memo(function ComponentSvg({
                 d="m10.388 3.7541 1.4364-0.2736c-0.84168-1.1318-2.0822-1.9577-3.5417-2.2385l0.25416 1.0807c0.76388 0.27072 1.4068 0.78048 1.8511 1.4314z"
                 fill="#ffffff"
                 opacity={isLit ? 0.75 : 0.45}
+                style={{ transition: "opacity 220ms ease-out" }}
               />
-              {/* Radial Glow + inner bright emitter core when safely lit */}
-              {isLit && glowOpacity > 0 && (
-                <>
-                  <ellipse
-                    cx={7.3}
-                    cy={10.5}
-                    rx={15.5}
-                    ry={14.5}
-                    fill={`url(#led-glow-${uid})`}
-                    opacity={glowOpacity}
-                    pointerEvents="none"
-                  />
-                  <ellipse
-                    cx={7.1}
-                    cy={11.5}
-                    rx={3.4}
-                    ry={4.5}
-                    fill="#ffffff"
-                    opacity={0.35 + visualLevel * 0.45}
-                    pointerEvents="none"
-                  />
-                </>
-              )}
+              {/* Always-mounted Radial Glow + inner bright emitter core for warm fade-in/out */}
+              <ellipse
+                cx={7.3}
+                cy={10.5}
+                rx={15.5}
+                ry={14.5}
+                fill={`url(#led-glow-${uid})`}
+                opacity={isLit ? glowOpacity : 0}
+                style={{ transition: "opacity 220ms ease-out" }}
+                pointerEvents="none"
+              />
+              <ellipse
+                cx={7.1}
+                cy={11.5}
+                rx={3.4}
+                ry={4.5}
+                fill="#ffffff"
+                opacity={isLit ? 0.35 + visualLevel * 0.45 : 0}
+                style={{ transition: "opacity 220ms ease-out" }}
+                pointerEvents="none"
+              />
             </g>
 
             {/* Burnt / Gosong overlay (> 25 mA) */}
@@ -614,6 +692,31 @@ export const ComponentSvg = React.memo(function ComponentSvg({
                 <rect x={2} y={-15} width={44} height={13} rx={4} fill="#DC2626" />
                 <text x={24} y={-6} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#FFF">
                   GOSONG!
+                </text>
+              </g>
+            )}
+            {/* Non-color accessibility pill on LED */}
+            {colorblindMode !== "off" && (
+              <g pointerEvents="none">
+                <rect
+                  x={isLit ? 6 : 12}
+                  y={-15}
+                  width={isLit ? 36 : 24}
+                  height={13}
+                  rx={4}
+                  fill={isLit ? "#0F172A" : "#334155"}
+                  stroke="#F8FAFC"
+                  strokeWidth={0.8}
+                />
+                <text
+                  x={24}
+                  y={-6}
+                  textAnchor="middle"
+                  fontSize={7.5}
+                  fontWeight="bold"
+                  fill="#F8FAFC"
+                >
+                  {`${colorKey === "hijau" ? "H" : colorKey === "kuning" ? "K" : "M"}${isLit ? "·ON" : ""}`}
                 </text>
               </g>
             )}
@@ -772,8 +875,9 @@ export const ComponentSvg = React.memo(function ComponentSvg({
       }
 
       case "avo-probe": {
-        const avo = simulation.avometer;
-        const activeMode = avo?.mode ?? avometerMode;
+        const avo =
+          simulation.avometerStates?.[component.id] ?? simulation.avometer;
+        const activeMode = component.props.avometerMode ?? avo?.mode ?? avometerMode;
         const dialDeg =
           activeMode === "VDC" ? -42 : activeMode === "mADC" ? 0 : 42;
         const lcdFill =
@@ -804,6 +908,31 @@ export const ComponentSvg = React.memo(function ComponentSvg({
               stroke={isSelected ? "#2563EB" : "#B45309"}
               strokeWidth={isSelected ? 2.5 : 1.4}
             />
+            {avoIndex !== undefined && (
+              <g>
+                <rect
+                  x={35}
+                  y={-5}
+                  width={42}
+                  height={15}
+                  rx={7.5}
+                  fill="#1A73E8"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.2}
+                />
+                <text
+                  x={56}
+                  y={5}
+                  textAnchor="middle"
+                  fontSize={8}
+                  fontFamily="monospace"
+                  fontWeight="bold"
+                  fill="#FFFFFF"
+                >
+                  AVO {avoIndex}
+                </text>
+              </g>
+            )}
             {/* Inner dark charcoal bezel */}
             <rect
               x={13}
@@ -925,6 +1054,611 @@ export const ComponentSvg = React.memo(function ComponentSvg({
         );
       }
 
+      case "oscilloscope": {
+        const reading = simulation.oscilloscopeStates?.[component.id];
+        const ch1V = reading?.ch1Voltage ?? null;
+        const ch2V = reading?.ch2Voltage ?? null;
+        const ch1Y = ch1V !== null ? 58 - Math.min(34, Math.max(0, (ch1V / 5.5) * 30)) : 52;
+        const ch2Y = ch2V !== null ? 62 - Math.min(34, Math.max(0, (ch2V / 5.5) * 30)) : 60;
+
+        return (
+          <g>
+            {/* Outer compact dark instrument enclosure */}
+            <rect
+              x={2}
+              y={2}
+              width={124}
+              height={108}
+              rx={10}
+              fill="#1E2229"
+              stroke={isSelected ? "#2563EB" : "#3C4043"}
+              strokeWidth={isSelected ? 2.5 : 1.4}
+            />
+            <text
+              x={11}
+              y={13.5}
+              fontSize={6.5}
+              fontFamily="monospace"
+              fontWeight="bold"
+              fill="#9AA0A6"
+              letterSpacing="0.06em"
+            >
+              MINI SCOPE 2CH
+            </text>
+            <circle
+              cx={113}
+              cy={11}
+              r={2.5}
+              fill={ch1V !== null || ch2V !== null ? "#34A853" : "#5F6368"}
+            />
+
+            {/* Recessed dark phosphor grid screen */}
+            <rect
+              x={10}
+              y={18}
+              width={108}
+              height={52}
+              rx={5}
+              fill="#0B1318"
+              stroke="#28323B"
+              strokeWidth={1}
+            />
+            <line x1={12} y1={35} x2={116} y2={35} stroke="#1D2B36" strokeWidth={0.7} strokeDasharray="2 2" />
+            <line x1={12} y1={52} x2={116} y2={52} stroke="#1D2B36" strokeWidth={0.7} strokeDasharray="2 2" />
+            <line x1={46} y1={20} x2={46} y2={68} stroke="#1D2B36" strokeWidth={0.7} strokeDasharray="2 2" />
+            <line x1={82} y1={20} x2={82} y2={68} stroke="#1D2B36" strokeWidth={0.7} strokeDasharray="2 2" />
+
+            {/* Stylized live CH1 & CH2 traces */}
+            <path
+              d={
+                ch1V !== null
+                  ? `M13 ${ch1Y} L34 ${ch1Y} L36 ${Math.max(24, ch1Y - 6)} L58 ${Math.max(24, ch1Y - 6)} L60 ${ch1Y} L115 ${ch1Y}`
+                  : "M13 44 L115 44"
+              }
+              fill="none"
+              stroke="#F59E0B"
+              strokeWidth={1.7}
+              strokeOpacity={ch1V !== null ? 0.95 : 0.35}
+              strokeLinecap="round"
+            />
+            <path
+              d={
+                ch2V !== null
+                  ? `M13 ${ch2Y} L46 ${ch2Y} L48 ${Math.max(26, ch2Y - 5)} L78 ${Math.max(26, ch2Y - 5)} L80 ${ch2Y} L115 ${ch2Y}`
+                  : "M13 54 L115 54"
+              }
+              fill="none"
+              stroke="#10B981"
+              strokeWidth={1.7}
+              strokeOpacity={ch2V !== null ? 0.95 : 0.35}
+              strokeLinecap="round"
+            />
+
+            {/* Compact live CH1 / CH2 voltage badges */}
+            <text x={14} y={81} fontSize={7.2} fontFamily="monospace" fontWeight="bold" fill="#FBBF24">
+              {ch1V !== null ? `1:${ch1V.toFixed(1)}V` : "1:--"}
+            </text>
+            <text x={114} y={81} textAnchor="end" fontSize={7.2} fontFamily="monospace" fontWeight="bold" fill="#34D399">
+              {ch2V !== null ? `2:${ch2V.toFixed(1)}V` : "2:--"}
+            </text>
+
+            {/* Bottom probe jacks at x=32,y=96 and x=96,y=96 */}
+            <circle cx={32} cy={96} r={7} fill="#0F172A" stroke="#F59E0B" strokeWidth={1.6} />
+            <circle cx={96} cy={96} r={7} fill="#0F172A" stroke="#10B981" strokeWidth={1.6} />
+          </g>
+        );
+      }
+
+      case "arduino-uno": {
+        const powered = masterPowerOn && component.props.enabled !== false;
+        const d13Mode = component.props.gpioModes?.d13 ?? "OUTPUT";
+        const d13Pwm = component.props.pwmOutputs?.d13;
+        const d13High =
+          powered &&
+          d13Mode === "OUTPUT" &&
+          (d13Pwm !== undefined
+            ? d13Pwm > 0.05
+            : (component.props.gpioOutputs?.d13 ?? true));
+        const topHeaders = [
+          { x: 64, label: "GND" },
+          { x: 80, label: "13" },
+          { x: 96, label: "12" },
+          { x: 112, label: "11" },
+          { x: 128, label: "10" },
+          { x: 144, label: "9~" },
+          { x: 160, label: "8" },
+          { x: 176, label: "7" },
+          { x: 192, label: "6" },
+          { x: 208, label: "5" },
+          { x: 224, label: "3" },
+        ];
+        const botHeaders = [
+          { x: 80, label: "3V3" },
+          { x: 96, label: "5V" },
+          { x: 112, label: "GND" },
+          { x: 160, label: "A0" },
+          { x: 176, label: "A1" },
+          { x: 192, label: "A2" },
+          { x: 208, label: "A3" },
+        ];
+        return (
+          <g>
+            {/* Arduino Teal PCB Body */}
+            <path
+              d="M14 6 H224 L236 18 V152 L226 162 H14 C8 162 6 158 6 152 V14 C6 8 10 6 14 6 Z"
+              fill="#00878F"
+              stroke={isSelected ? "#FEF08A" : "#005E63"}
+              strokeWidth={isSelected ? 2.5 : 1.5}
+            />
+            {/* Silver USB Type-B Connector */}
+            <rect x={-2} y={24} width={34} height={42} rx={3} fill="#CBD5E1" stroke="#64748B" strokeWidth={1.2} />
+            <rect x={2} y={31} width={22} height={28} rx={2} fill="#94A3B8" />
+            {/* DC Barrel Power Jack */}
+            <rect x={0} y={108} width={36} height={36} rx={3} fill="#1E293B" stroke="#0F172A" strokeWidth={1.2} />
+            <circle cx={12} cy={126} r={7} fill="#0F172A" stroke="#475569" strokeWidth={1.2} />
+            {/* ATmega328P DIP Chip */}
+            <rect x={102} y={96} width={96} height={28} rx={3} fill="#1E293B" stroke="#334155" strokeWidth={1} />
+            <text x={150} y={113} textAnchor="middle" fontSize={7.5} fontFamily="monospace" fontWeight="bold" fill="#94A3B8">
+              ATMEGA328P
+            </text>
+            {/* Voltage Regulator & Crystal */}
+            <rect x={54} y={112} width={20} height={18} rx={2} fill="#1E293B" />
+            <rect x={54} y={62} width={24} height={10} rx={4} fill="#E2E8F0" stroke="#94A3B8" strokeWidth={0.8} />
+            {/* Header strips */}
+            <rect x={56} y={9} width={176} height={14} rx={2} fill="#1E293B" />
+            <rect x={72} y={145} width={48} height={14} rx={2} fill="#1E293B" />
+            <rect x={152} y={145} width={64} height={14} rx={2} fill="#1E293B" />
+
+            {topHeaders.map((h) => (
+              <text key={h.x} x={h.x} y={33} textAnchor="middle" fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">
+                {h.label}
+              </text>
+            ))}
+            {botHeaders.map((h) => (
+              <text key={h.x} x={h.x} y={141} textAnchor="middle" fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">
+                {h.label}
+              </text>
+            ))}
+
+            {/* Board Title + Clickable Power Toggle Pill */}
+            <text x={138} y={56} textAnchor="middle" fontSize={11} fontFamily="monospace" fontWeight="bold" fill="#FFFFFF" letterSpacing="0.06em">
+              ARDUINO UNO R3
+            </text>
+            <g data-actuator="supply-power" className="cursor-pointer">
+              <rect
+                x={190}
+                y={45}
+                width={38}
+                height={17}
+                rx={8.5}
+                fill={powered ? "#16A34A" : "#334155"}
+                stroke="#FFFFFF"
+                strokeOpacity={0.5}
+                strokeWidth={1}
+              />
+              <text x={209} y={56.5} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#FFFFFF">
+                {powered ? "USB ON" : "OFF"}
+              </text>
+            </g>
+
+            {/* Onboard ON & L (D13) LEDs */}
+            <circle cx={196} cy={76} r={3.5} fill={powered ? "#4ADE80" : "#14532D"} />
+            <text x={204} y={78.5} fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">ON</text>
+            <circle cx={96} cy={46} r={3.5} fill={d13High ? "#FBBF24" : "#451A03"} />
+            <text x={103} y={48.5} fontSize={6.5} fontFamily="monospace" fontWeight="bold" fill="#E0F2FE">L</text>
+          </g>
+        );
+      }
+
+      case "esp32-devkit": {
+        const powered = masterPowerOn && component.props.enabled !== false;
+        const d2Mode = component.props.gpioModes?.gpio2 ?? "OUTPUT";
+        const d2Pwm = component.props.pwmOutputs?.gpio2;
+        const d2High =
+          powered &&
+          d2Mode === "OUTPUT" &&
+          (d2Pwm !== undefined
+            ? d2Pwm > 0.05
+            : (component.props.gpioOutputs?.gpio2 ?? true));
+        const topPins = [
+          { x: 48, label: "3V3" },
+          { x: 64, label: "GND" },
+          { x: 80, label: "D2" },
+          { x: 96, label: "D4" },
+          { x: 112, label: "D5" },
+          { x: 128, label: "18~" },
+          { x: 144, label: "19" },
+          { x: 160, label: "21" },
+          { x: 176, label: "22" },
+          { x: 192, label: "23" },
+        ];
+        const botPins = [
+          { x: 48, label: "5V" },
+          { x: 64, label: "GND" },
+          { x: 80, label: "13" },
+          { x: 96, label: "14" },
+          { x: 112, label: "25" },
+          { x: 128, label: "26" },
+          { x: 144, label: "27" },
+          { x: 160, label: "32" },
+          { x: 176, label: "33" },
+          { x: 192, label: "34" },
+        ];
+        return (
+          <g>
+            {/* Dark Matte PCB */}
+            <rect
+              x={8}
+              y={4}
+              width={196}
+              height={104}
+              rx={7}
+              fill="#1E2229"
+              stroke={isSelected ? "#FEF08A" : "#3C4043"}
+              strokeWidth={isSelected ? 2.5 : 1.5}
+            />
+            {/* Micro-USB Port on right */}
+            <rect x={190} y={43} width={16} height={26} rx={2} fill="#CBD5E1" stroke="#64748B" strokeWidth={1} />
+            {/* Gold PCB Wi-Fi Antenna Area on left */}
+            <path
+              d="M14 40 h14 v6 h-8 v6 h8 v6 h-8 v6 h8"
+              fill="none"
+              stroke="#F59E0B"
+              strokeWidth={1.8}
+              strokeLinecap="round"
+            />
+            {/* ESP-WROOM-32 Metal RF Shield */}
+            <rect
+              x={38}
+              y={32}
+              width={66}
+              height={48}
+              rx={3}
+              fill="#CBD5E1"
+              stroke="#64748B"
+              strokeWidth={1.2}
+            />
+            <text x={71} y={53} textAnchor="middle" fontSize={7} fontFamily="monospace" fontWeight="bold" fill="#1E293B">
+              ESP-WROOM-32
+            </text>
+            <text x={71} y={64} textAnchor="middle" fontSize={6} fontFamily="monospace" fill="#475569">
+              Wi-Fi + BLE
+            </text>
+
+            {/* EN / BOOT micro buttons */}
+            <rect x={116} y={64} width={14} height={11} rx={2} fill="#475569" />
+            <rect x={116} y={37} width={14} height={11} rx={2} fill="#475569" />
+
+            {/* Power Toggle Pill */}
+            <g data-actuator="supply-power" className="cursor-pointer">
+              <rect
+                x={140}
+                y={47}
+                width={40}
+                height={17}
+                rx={8.5}
+                fill={powered ? "#1A73E8" : "#334155"}
+                stroke="#FFFFFF"
+                strokeOpacity={0.4}
+                strokeWidth={1}
+              />
+              <text x={160} y={58.5} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#FFFFFF">
+                {powered ? "3.3V ON" : "OFF"}
+              </text>
+            </g>
+
+            {/* PWR Red LED & GPIO2 Blue LED */}
+            <circle cx={146} cy={38} r={3} fill={powered ? "#EF4444" : "#450A0A"} />
+            <circle cx={162} cy={38} r={3} fill={d2High ? "#38BDF8" : "#0C4A6E"} />
+
+            {/* Pin Labels */}
+            {topPins.map((p) => (
+              <text key={p.x} x={p.x} y={29} textAnchor="middle" fontSize={6} fontFamily="monospace" fontWeight="bold" fill="#E2E8F0">
+                {p.label}
+              </text>
+            ))}
+            {botPins.map((p) => (
+              <text key={p.x} x={p.x} y={88} textAnchor="middle" fontSize={6} fontFamily="monospace" fontWeight="bold" fill="#E2E8F0">
+                {p.label}
+              </text>
+            ))}
+          </g>
+        );
+      }
+
+      case "servo-sg90": {
+        const sState = simulation.servoStates?.[component.id];
+        const powered = Boolean(sState?.powered);
+        const angle = powered
+          ? (sState?.angle ?? 90)
+          : Math.max(0, Math.min(180, component.props.servoAngleOverride ?? 90));
+        return (
+          <g>
+            {/* 3-color ribbon wire stubs down to (32,80), (48,80), (64,80) */}
+            <line x1={32} y1={66} x2={32} y2={80} stroke="#78350F" strokeWidth={3} strokeLinecap="round" />
+            <line x1={48} y1={66} x2={48} y2={80} stroke="#DC2626" strokeWidth={3} strokeLinecap="round" />
+            <line x1={64} y1={66} x2={64} y2={80} stroke="#F59E0B" strokeWidth={3} strokeLinecap="round" />
+
+            {/* SG90 Translucent Blue Mounting Ears & Body */}
+            <rect x={8} y={32} width={80} height={10} rx={3} fill="#1D4ED8" stroke="#1E3A8A" strokeWidth={1} />
+            <rect
+              x={18}
+              y={18}
+              width={60}
+              height={49}
+              rx={5}
+              fill="#2563EB"
+              stroke={isSelected ? "#FEF08A" : "#1E40AF"}
+              strokeWidth={isSelected ? 2.5 : 1.4}
+            />
+            <rect x={22} y={47} width={52} height={14} rx={2} fill="#1D4ED8" />
+            <text x={48} y={57} textAnchor="middle" fontSize={7.5} fontFamily="monospace" fontWeight="bold" fill="#FFFFFF">
+              SG90 · {powered ? `${angle}°` : "OFF"}
+            </text>
+
+            {/* Gearbox & Rotating Servo Horn */}
+            <circle cx={60} cy={30} r={12} fill="#1E40AF" stroke="#60A5FA" strokeWidth={1} />
+            <g transform="translate(60, 30)">
+              <motion.g
+                initial={false}
+                animate={{ rotate: angle - 90 }}
+                transition={GENTLE_SPRING}
+                style={{ transformOrigin: "0px 0px" }}
+              >
+                <path
+                  d="M-6 2 L-4 -24 A4 4 0 0 1 4 -24 L6 2 A6 6 0 1 1 -6 2 Z"
+                  fill="#F8FAFC"
+                  stroke="#94A3B8"
+                  strokeWidth={1.1}
+                />
+                <circle cx={0} cy={-18} r={1.6} fill="#64748B" />
+                <circle cx={0} cy={-11} r={1.6} fill="#64748B" />
+                <circle cx={0} cy={0} r={3.5} fill="#CBD5E1" stroke="#475569" strokeWidth={0.8} />
+              </motion.g>
+            </g>
+          </g>
+        );
+      }
+
+      case "rgb-led": {
+        const st = simulation.rgbLedStates?.[component.id];
+        const rBright = st && !st.isBurned ? Math.min(1, st.rMa / 12) : 0;
+        const gBright = st && !st.isBurned ? Math.min(1, st.gMa / 12) : 0;
+        const bBright = st && !st.isBurned ? Math.min(1, st.bMa / 12) : 0;
+        const rVal = Math.round(rBright * 255);
+        const gVal = Math.round(gBright * 255);
+        const bVal = Math.round(bBright * 255);
+        const lit = rVal + gVal + bVal > 12;
+        const rgbCss = lit ? `rgb(${rVal}, ${gVal}, ${bVal})` : "#E2E8F0";
+
+        return (
+          <g>
+            {/* 4 Leads down to (16,48), (32,48), (48,48), (64,48) */}
+            <line x1={16} y1={32} x2={16} y2={48} stroke="#EF4444" strokeWidth={2.2} />
+            <line x1={32} y1={32} x2={32} y2={48} stroke="#334155" strokeWidth={2.6} />
+            <line x1={48} y1={32} x2={48} y2={48} stroke="#22C55E" strokeWidth={2.2} />
+            <line x1={64} y1={32} x2={64} y2={48} stroke="#3B82F6" strokeWidth={2.2} />
+
+            {lit && (
+              <circle cx={40} cy={20} r={22} fill={rgbCss} opacity={0.32} pointerEvents="none" />
+            )}
+            {/* Diffused 5mm Dome */}
+            <path
+              d="M24 30 V19 A16 16 0 0 1 56 19 V30 Z"
+              fill={st?.isBurned ? "#1E293B" : rgbCss}
+              fillOpacity={lit ? 0.92 : 0.65}
+              stroke={isSelected ? "#2563EB" : "#64748B"}
+              strokeWidth={isSelected ? 2.2 : 1.2}
+            />
+            <rect x={21} y={29} width={38} height={5} rx={2} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.8} />
+            <text x={40} y={59} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#64748B">
+              {st?.isBurned ? "GOSONG" : "RGB LED"}
+            </text>
+          </g>
+        );
+      }
+
+      case "ldr": {
+        const level = component.props.lightLevel ?? 0.5;
+        const ohms = getLdrResistance(level);
+        const warmTint = level > 0.65 ? "#FEF08A" : level < 0.35 ? "#94A3B8" : "#FDE68A";
+        return (
+          <g>
+            {/* 2 Pins at (16,32) & (48,32) */}
+            <line x1={16} y1={24} x2={16} y2={32} stroke="#94A3B8" strokeWidth={2.4} />
+            <line x1={48} y1={24} x2={48} y2={32} stroke="#94A3B8" strokeWidth={2.4} />
+            <g data-actuator="ldr-cycle" className="cursor-pointer">
+              <ellipse
+                cx={32}
+                cy={16}
+                rx={18}
+                ry={11}
+                fill={warmTint}
+                stroke={isSelected ? "#2563EB" : "#B45309"}
+                strokeWidth={isSelected ? 2.2 : 1.4}
+              />
+              {/* Serpentine Cadmium-Sulfide trace */}
+              <path
+                d="M19 14 Q23 10 27 14 T35 14 T45 14 M19 18 Q23 22 27 18 T35 18 T45 18"
+                fill="none"
+                stroke="#B91C1C"
+                strokeWidth={1.5}
+                strokeLinecap="round"
+              />
+              {level > 0.6 && (
+                <g stroke="#F59E0B" strokeWidth={1.3} strokeLinecap="round">
+                  <line x1={22} y1={2} x2={25} y2={5} />
+                  <line x1={32} y1={1} x2={32} y2={4} />
+                  <line x1={42} y1={2} x2={39} y2={5} />
+                </g>
+              )}
+            </g>
+            <text x={32} y={44} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#64748B">
+              LDR {formatOhms(ohms)}
+            </text>
+          </g>
+        );
+      }
+
+      case "capacitor": {
+        const capState = simulation.capacitorStates?.[component.id];
+        const uf = component.props.capacitanceUf ?? 100;
+        const isRev = Boolean(capState?.isReversed);
+        return (
+          <g>
+            {/* Pins at (16,48) + and (32,48) - */}
+            <line x1={16} y1={38} x2={16} y2={48} stroke="#94A3B8" strokeWidth={2.4} />
+            <line x1={32} y1={38} x2={32} y2={48} stroke="#94A3B8" strokeWidth={2.4} />
+            <rect
+              x={10}
+              y={8}
+              width={28}
+              height={32}
+              rx={5}
+              fill={isRev ? "#991B1B" : "#1E3A8A"}
+              stroke={isSelected ? "#FEF08A" : "#0F172A"}
+              strokeWidth={isSelected ? 2.2 : 1.2}
+            />
+            {/* Silver top aluminum vent cap */}
+            <ellipse cx={24} cy={9} rx={13} ry={3.5} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.8} />
+            {/* White polarity (-) stripe on right */}
+            <rect x={30} y={12} width={5} height={27} rx={1} fill="#E2E8F0" opacity={0.9} />
+            <text x={32.5} y={24} textAnchor="middle" fontSize={8} fontWeight="bold" fill="#0F172A">-</text>
+            <text x={19} y={27} textAnchor="middle" fontSize={7} fontWeight="bold" fill="#FFFFFF">
+              {uf}µF
+            </text>
+            <text x={24} y={60} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill={isRev ? "#EF4444" : "#64748B"}>
+              {isRev ? "TERBALIK!" : capState ? `${capState.voltage.toFixed(1)}V` : `${uf} µF`}
+            </text>
+          </g>
+        );
+      }
+
+      case "dc-motor": {
+        const mState = simulation.motorStates?.[component.id];
+        const dir = mState?.direction ?? 0;
+        const speed = mState?.speed ?? 0;
+        const durSec = speed > 0 ? Math.max(0.28, 1.4 - speed * 1.05) : 0;
+        return (
+          <g>
+            {/* Pins at (24,64) + and (56,64) - */}
+            <line x1={24} y1={52} x2={24} y2={64} stroke="#EF4444" strokeWidth={2.6} />
+            <line x1={56} y1={52} x2={56} y2={64} stroke="#1E293B" strokeWidth={2.6} />
+            {/* Cylindrical Metallic Body */}
+            <circle
+              cx={40}
+              cy={32}
+              r={24}
+              fill="#CBD5E1"
+              stroke={isSelected ? "#2563EB" : "#64748B"}
+              strokeWidth={isSelected ? 2.5 : 1.6}
+            />
+            <circle cx={40} cy={32} r={19} fill="#E2E8F0" stroke="#94A3B8" strokeWidth={1} />
+            {/* Animated Spinning Rotor Hub / Propeller */}
+            <g transform="translate(40, 32)">
+              <g>
+                {dir !== 0 && durSec > 0 && (
+                  <animateTransform
+                    attributeName="transform"
+                    type="rotate"
+                    from={dir === 1 ? "0 0 0" : "360 0 0"}
+                    to={dir === 1 ? "360 0 0" : "0 0 0"}
+                    dur={`${durSec.toFixed(2)}s`}
+                    repeatCount="indefinite"
+                  />
+                )}
+                <rect x={-14} y={-2.5} width={28} height={5} rx={2.5} fill="#F59E0B" stroke="#B45309" strokeWidth={0.8} />
+                <rect x={-2.5} y={-14} width={5} height={28} rx={2.5} fill="#F59E0B" stroke="#B45309" strokeWidth={0.8} />
+                <circle cx={0} cy={0} r={4.5} fill="#334155" stroke="#F8FAFC" strokeWidth={1} />
+              </g>
+            </g>
+            <text x={40} y={76} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#64748B">
+              {dir === 0 ? "MOTOR DC" : `${dir === 1 ? "CW" : "CCW"} ${Math.abs(mState?.voltage ?? 0).toFixed(1)}V`}
+            </text>
+          </g>
+        );
+      }
+
+      case "seven-segment": {
+        const segState = simulation.sevenSegStates?.[component.id];
+        const s = segState?.segments;
+        const segColor = (val: number | undefined) => {
+          const b = val ?? 0;
+          return b > 0.05 ? "#EF4444" : "#334155";
+        };
+        const segOpacity = (val: number | undefined) =>
+          val && val > 0.05 ? Math.max(0.35, Math.min(1, val)) : 0.55;
+
+        return (
+          <g>
+            {/* Top pins y=16, Bottom pins y=64 straddling breadboard */}
+            <path
+              d="M16 16v8 M32 16v8 M48 16v8 M64 16v8 M16 56v8 M32 56v8 M48 56v8 M64 56v8"
+              stroke="#94A3B8"
+              strokeWidth={2}
+            />
+            <rect
+              x={10}
+              y={22}
+              width={60}
+              height={36}
+              rx={5}
+              fill="#111827"
+              stroke={isSelected ? "#2563EB" : "#374151"}
+              strokeWidth={isSelected ? 2.4 : 1.3}
+            />
+            {/* 7 crisp bars inside (28..52 x 26..54) */}
+            <g strokeLinecap="round" strokeWidth={2.8}>
+              {/* a (top) */}
+              <line x1={33} y1={27} x2={47} y2={27} stroke={segColor(s?.a)} strokeOpacity={segOpacity(s?.a)} />
+              {/* b (top-right) */}
+              <line x1={48} y1={28.5} x2={48} y2={38.5} stroke={segColor(s?.b)} strokeOpacity={segOpacity(s?.b)} />
+              {/* c (bot-right) */}
+              <line x1={48} y1={41.5} x2={48} y2={51.5} stroke={segColor(s?.c)} strokeOpacity={segOpacity(s?.c)} />
+              {/* d (bottom) */}
+              <line x1={33} y1={53} x2={47} y2={53} stroke={segColor(s?.d)} strokeOpacity={segOpacity(s?.d)} />
+              {/* e (bot-left) */}
+              <line x1={32} y1={41.5} x2={32} y2={51.5} stroke={segColor(s?.e)} strokeOpacity={segOpacity(s?.e)} />
+              {/* f (top-left) */}
+              <line x1={32} y1={28.5} x2={32} y2={38.5} stroke={segColor(s?.f)} strokeOpacity={segOpacity(s?.f)} />
+              {/* g (middle) */}
+              <line x1={33} y1={40} x2={47} y2={40} stroke={segColor(s?.g)} strokeOpacity={segOpacity(s?.g)} />
+            </g>
+            <circle cx={56} cy={53} r={1.8} fill="#334155" />
+          </g>
+        );
+      }
+
+      case "ultrasonic-hcsr04": {
+        const distCm = component.props.distanceCm ?? 50;
+        return (
+          <g>
+            {/* 4 Header pins down to (16,48)..(64,48) */}
+            <path d="M16 40v8 M32 40v8 M48 40v8 M64 40v8" stroke="#94A3B8" strokeWidth={2.2} />
+            <rect
+              x={4}
+              y={8}
+              width={72}
+              height={34}
+              rx={5}
+              fill="#1D4ED8"
+              stroke={isSelected ? "#FEF08A" : "#1E40AF"}
+              strokeWidth={isSelected ? 2.3 : 1.3}
+            />
+            {/* Dual Ultrasonic Transducer Cans */}
+            <circle cx={21} cy={25} r={11.5} fill="#E2E8F0" stroke="#64748B" strokeWidth={1.3} />
+            <circle cx={21} cy={25} r={7.5} fill="#475569" stroke="#94A3B8" strokeWidth={0.8} />
+            <circle cx={59} cy={25} r={11.5} fill="#E2E8F0" stroke="#64748B" strokeWidth={1.3} />
+            <circle cx={59} cy={25} r={7.5} fill="#475569" stroke="#94A3B8" strokeWidth={0.8} />
+            {/* Center Crystal */}
+            <rect x={36} y={13} width={8} height={4} rx={2} fill="#CBD5E1" />
+            <text x={40} y={59} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#64748B">
+              {distCm} cm
+            </text>
+          </g>
+        );
+      }
+
       default:
         return null;
     }
@@ -934,10 +1668,70 @@ export const ComponentSvg = React.memo(function ComponentSvg({
     <g
       transform={`translate(${component.x}, ${component.y})`}
       onPointerDown={onSelectAndDragStart}
-      className="cursor-grab active:cursor-grabbing"
+      className="group cursor-grab active:cursor-grabbing"
     >
-      <g transform={rotTransform}>
-        {renderBody()}
+      <motion.g
+        initial={false}
+        animate={{ x: pivotX, y: pivotY, rotate: targetDeg }}
+        transition={SNAPPY_SPRING}
+        style={{ transformOrigin: "0px 0px" }}
+      >
+        <g transform={`translate(${-width / 2}, ${-height / 2})`}>
+        {snapPulseToken ? (
+          <motion.g
+            key={snapPulseToken}
+            initial={{ scale: 1.08 }}
+            animate={{ scale: [1.08, 0.96, 1] }}
+            transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+            style={{ transformOrigin: `${width / 2}px ${height / 2}px` }}
+          >
+            {renderBody()}
+          </motion.g>
+        ) : (
+          renderBody()
+        )}
+
+        {/* Hover Polarity / Pinout Indicators for polarized components & transistors */}
+        {(component.type === "led" ||
+          component.type === "diode-1n4007" ||
+          component.type === "buzzer" ||
+          component.type === "transistor-2n2222") && (
+          <g className="pointer-events-none opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+            {def.pins.map((pin) => {
+              const badge =
+                pin.id === "a" || pin.id === "pos"
+                  ? "+"
+                  : pin.id === "k" || pin.id === "neg"
+                    ? "−"
+                    : pin.id.toUpperCase();
+              const bg =
+                badge === "+"
+                  ? "#D93025"
+                  : badge === "−"
+                    ? "#202124"
+                    : "#1A73E8";
+              return (
+                <g
+                  key={`pol-${pin.id}`}
+                  transform={`translate(${pin.x}, ${pin.y + 13})`}
+                >
+                  <circle cx={0} cy={0} r={6.5} fill={bg} stroke="#FFFFFF" strokeWidth={1} />
+                  <text
+                    x={0}
+                    y={3}
+                    textAnchor="middle"
+                    fontSize={8}
+                    fontWeight="bold"
+                    fontFamily="monospace"
+                    fill="#FFFFFF"
+                  >
+                    {badge}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        )}
 
         {/* Interactive Pin Hit Targets */}
         {def.pins.map((pin) => {
@@ -962,11 +1756,12 @@ export const ComponentSvg = React.memo(function ComponentSvg({
                     icState?.pinVoltages[pin.id] !== undefined
                       ? ` • ${icState.pinVoltages[pin.id].toFixed(2)}V (${logicBit === 1 ? "HIGH" : logicBit === 0 ? "LOW" : "Hi-Z"})`
                       : "";
+                  const wp = getPinWorldCoords(component, def, pin);
                   onPinHover({
                     title: `${def.shortName} — ${pin.label}`,
                     detail: `${pin.description ?? pin.id}${vStr}`,
-                    x: component.x + pin.x,
-                    y: component.y + pin.y,
+                    x: wp.x,
+                    y: wp.y,
                   });
                 }
               }}
@@ -996,7 +1791,8 @@ export const ComponentSvg = React.memo(function ComponentSvg({
             </g>
           );
         })}
-      </g>
+        </g>
+      </motion.g>
     </g>
   );
 });

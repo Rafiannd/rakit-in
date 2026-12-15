@@ -2,57 +2,317 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme inline {
+  --font-display: var(--font-plus-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: var(--font-plus-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, monospace;
+}
+
 :root {
-  --workspace-bg: #f8fafc;
-  --panel-bg: #ffffff;
-  --canvas-bg: #f1f5f9;
-  --canvas-dot: #cbd5e1;
-  --panel-border: #e2e8f0;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
+  --workspace-bg: #f1f3f4;
+  --header-bg: #eaf1fb;
+  --header-border: #c5d9f8;
+  --panel-bg: #eef2f6;
+  --card-bg: #ffffff;
+  --canvas-bg: #ffffff;
+  --canvas-dot: #d2d7df;
+  --panel-border: #dadce0;
+  --text-primary: #202124;
+  --text-secondary: #5f6368;
+  --g-blue: #1a73e8;
+  --g-red: #d93025;
+  --g-yellow: #f9ab00;
+  --g-green: #1e8e3e;
 }
 
 .dark {
-  --workspace-bg: #0f172a;
-  --panel-bg: #1e293b;
-  --canvas-bg: #141c2f;
-  --canvas-dot: #334155;
-  --panel-border: #334155;
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
+  --workspace-bg: #131314;
+  --header-bg: #1b2230;
+  --header-border: #2e3a4e;
+  --panel-bg: #1e1f20;
+  --card-bg: #282a2c;
+  --canvas-bg: #131314;
+  --canvas-dot: #2e3033;
+  --panel-border: #3c4043;
+  --text-primary: #e8eaed;
+  --text-secondary: #9aa0a6;
+  --g-blue: #8ab4f8;
+  --g-red: #f28b82;
+  --g-yellow: #fdd663;
+  --g-green: #81c995;
+}
+
+/* ============================================================================
+   Accessible Colorblind Palettes (Deuteranopia/Protanopia, Tritanopia, Contrast)
+   ============================================================================ */
+
+/* 1. Deuteranopia / Protanopia (Merah-Hijau): Green -> Okabe-Ito Blue, Red -> Bright Orange */
+html[data-colorblind="deuteranopia"] {
+  --g-blue: #0072b2;
+  --g-red: #d55e00;
+  --g-yellow: #f0e442;
+  --g-green: #0072b2;
+}
+
+html[data-colorblind="deuteranopia"] #rakit-circuit-svg,
+html[data-colorblind="deuteranopia"] [data-poster-card],
+html[data-colorblind="deuteranopia"] [data-hero-preview] {
+  filter: url(#cb-deuteranopia);
+}
+
+html[data-colorblind="deuteranopia"] [class*="bg-[#34A853]"],
+html[data-colorblind="deuteranopia"] [class*="bg-[#1E8E3E]"],
+html.dark[data-colorblind="deuteranopia"] [class*="dark:bg-[#34A853]"] {
+  background-color: #0072b2 !important;
+  border-color: #004e7c !important;
+  color: #ffffff !important;
+}
+
+html[data-colorblind="deuteranopia"] [class*="bg-[#E6F4EA]"] {
+  background-color: #e0f2fe !important;
+  border-color: #38bdf8 !important;
+  color: #075985 !important;
+}
+
+html.dark[data-colorblind="deuteranopia"] [class*="bg-[#133622]"],
+html.dark[data-colorblind="deuteranopia"] [class*="dark:bg-[#133622]"] {
+  background-color: #0c2d48 !important;
+  border-color: #38bdf8 !important;
+  color: #bae6fd !important;
+}
+
+html[data-colorblind="deuteranopia"] [class*="bg-[#EA4335]"],
+html[data-colorblind="deuteranopia"] [class*="bg-[#D93025]"],
+html.dark[data-colorblind="deuteranopia"] [class*="dark:bg-[#D93025]"] {
+  background-color: #d55e00 !important;
+  border-color: #9a3412 !important;
+  color: #ffffff !important;
+}
+
+html[data-colorblind="deuteranopia"] [class*="bg-[#FCE8E6]"] {
+  background-color: #ffedd5 !important;
+  border-color: #fb923c !important;
+  color: #9a3412 !important;
+}
+
+html.dark[data-colorblind="deuteranopia"] [class*="bg-[#4D1A17]"],
+html.dark[data-colorblind="deuteranopia"] [class*="dark:bg-[#4D1A17]"] {
+  background-color: #431407 !important;
+  border-color: #fb923c !important;
+  color: #fed7aa !important;
+}
+
+html[data-colorblind="deuteranopia"] [class*="text-[#137333]"],
+html[data-colorblind="deuteranopia"] [class*="text-[#1E8E3E]"],
+html[data-colorblind="deuteranopia"] [class*="text-[#81C995]"] {
+  color: #0284c7 !important;
+}
+
+html.dark[data-colorblind="deuteranopia"] [class*="text-[#137333]"],
+html.dark[data-colorblind="deuteranopia"] [class*="text-[#1E8E3E]"],
+html.dark[data-colorblind="deuteranopia"] [class*="text-[#81C995]"],
+html.dark[data-colorblind="deuteranopia"] [class*="dark:text-[#81C995]"] {
+  color: #38bdf8 !important;
+}
+
+html[data-colorblind="deuteranopia"] [class*="text-[#D93025]"],
+html[data-colorblind="deuteranopia"] [class*="text-[#A50E0E]"],
+html[data-colorblind="deuteranopia"] [class*="text-[#C5221F]"],
+html[data-colorblind="deuteranopia"] [class*="text-[#F28B82]"] {
+  color: #ea580c !important;
+}
+
+html.dark[data-colorblind="deuteranopia"] [class*="text-[#D93025]"],
+html.dark[data-colorblind="deuteranopia"] [class*="text-[#A50E0E]"],
+html.dark[data-colorblind="deuteranopia"] [class*="text-[#C5221F]"],
+html.dark[data-colorblind="deuteranopia"] [class*="text-[#F28B82]"],
+html.dark[data-colorblind="deuteranopia"] [class*="dark:text-[#F28B82]"] {
+  color: #fb923c !important;
+}
+
+/* 2. Tritanopia (Biru-Kuning): Blue -> Deep Teal, Yellow/Amber -> Vivid Crimson-Rose */
+html[data-colorblind="tritanopia"] {
+  --g-blue: #00796b;
+  --g-red: #c2185b;
+  --g-yellow: #e11d48;
+  --g-green: #00796b;
+}
+
+html[data-colorblind="tritanopia"] #rakit-circuit-svg,
+html[data-colorblind="tritanopia"] [data-poster-card],
+html[data-colorblind="tritanopia"] [data-hero-preview] {
+  filter: url(#cb-tritanopia);
+}
+
+html[data-colorblind="tritanopia"] [class*="bg-[#1A73E8]"],
+html[data-colorblind="tritanopia"] [class*="bg-[#4285F4]"],
+html.dark[data-colorblind="tritanopia"] [class*="dark:bg-[#8AB4F8]"] {
+  background-color: #00796b !important;
+  border-color: #004d40 !important;
+  color: #ffffff !important;
+}
+
+html[data-colorblind="tritanopia"] [class*="bg-[#E8F0FE]"] {
+  background-color: #ccfbf1 !important;
+  border-color: #2dd4bf !important;
+  color: #115e59 !important;
+}
+
+html.dark[data-colorblind="tritanopia"] [class*="bg-[#1F334D]"],
+html.dark[data-colorblind="tritanopia"] [class*="dark:bg-[#1F334D]"] {
+  background-color: #042f2e !important;
+  border-color: #2dd4bf !important;
+  color: #99f6e4 !important;
+}
+
+html[data-colorblind="tritanopia"] [class*="text-[#1A73E8]"],
+html[data-colorblind="tritanopia"] [class*="text-[#174EA6]"],
+html.dark[data-colorblind="tritanopia"] [class*="dark:text-[#8AB4F8]"] {
+  color: #0f766e !important;
+}
+
+html.dark[data-colorblind="tritanopia"] [class*="text-[#1A73E8]"],
+html.dark[data-colorblind="tritanopia"] [class*="text-[#8AB4F8]"],
+html.dark[data-colorblind="tritanopia"] [class*="dark:text-[#8AB4F8]"] {
+  color: #2dd4bf !important;
+}
+
+html[data-colorblind="tritanopia"] [class*="bg-[#FBBC04]"],
+html[data-colorblind="tritanopia"] [class*="bg-[#F9AB00]"],
+html[data-colorblind="tritanopia"] [class*="bg-amber-400"] {
+  background-color: #e11d48 !important;
+  border-color: #9f1239 !important;
+  color: #ffffff !important;
+}
+
+html[data-colorblind="tritanopia"] [class*="bg-[#FEF7E0]"] {
+  background-color: #ffe4e6 !important;
+  border-color: #fb7185 !important;
+  color: #9f1239 !important;
+}
+
+html.dark[data-colorblind="tritanopia"] [class*="bg-[#3D2E05]"],
+html.dark[data-colorblind="tritanopia"] [class*="dark:bg-[#3D2E05]"] {
+  background-color: #4c0519 !important;
+  border-color: #fb7185 !important;
+  color: #fecdd3 !important;
+}
+
+/* 3. High Contrast Accessibility Mode */
+html[data-colorblind="high-contrast"] {
+  --panel-border: #202124;
+}
+
+html.dark[data-colorblind="high-contrast"] {
+  --panel-border: #e8eaed;
+}
+
+html[data-colorblind="high-contrast"] #rakit-circuit-svg,
+html[data-colorblind="high-contrast"] [data-poster-card],
+html[data-colorblind="high-contrast"] [data-hero-preview] {
+  filter: contrast(1.22) saturate(1.18);
+}
+
+html[data-colorblind="high-contrast"] .g-panel-shadow,
+html[data-colorblind="high-contrast"] [data-poster-card] {
+  border-width: 2px !important;
+}
+
+html[data-colorblind="high-contrast"] button,
+html[data-colorblind="high-contrast"] [role="tab"] {
+  outline: 1.5px solid currentColor;
+  outline-offset: -1px;
+}
+
+html[data-colorblind]:not([data-colorblind="off"]) button:focus-visible,
+html[data-colorblind]:not([data-colorblind="off"]) [role="tab"]:focus-visible {
+  outline: 2.5px solid var(--g-blue) !important;
+  outline-offset: 2px;
+}
+
+/* Fluid Animated Mesh Background on Main Menu */
+@keyframes rakit-fluid-bg {
+  0% {
+    background-position: 0% 30%;
+  }
+  50% {
+    background-position: 100% 70%;
+  }
+  100% {
+    background-position: 0% 30%;
+  }
+}
+
+.rakit-fluid-bg {
+  background-size: 240% 240%;
+  animation: rakit-fluid-bg 16s ease-in-out infinite;
 }
 
 html,
 body {
   background-color: var(--workspace-bg);
   color: var(--text-primary);
+  font-family: var(--font-plus-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
   overscroll-behavior: none;
 }
 
-@keyframes rakit-flow-forward {
-  from {
-    stroke-dashoffset: 24;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
+.font-display {
+  font-weight: 800;
 }
 
-@keyframes rakit-flow-reverse {
-  from {
-    stroke-dashoffset: 0;
-  }
-  to {
-    stroke-dashoffset: 24;
-  }
+/* Google elevated hero & surface cards */
+.g-hero-card {
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(at 8% 12%, rgba(232, 240, 254, 0.92) 0px, transparent 50%),
+    radial-gradient(at 92% 16%, rgba(254, 247, 224, 0.85) 0px, transparent 48%),
+    radial-gradient(at 84% 88%, rgba(230, 244, 234, 0.85) 0px, transparent 50%),
+    radial-gradient(at 16% 90%, rgba(252, 232, 230, 0.7) 0px, transparent 46%);
+  border-color: #dadce0;
 }
 
-.rakit-wire-flow-forward {
-  animation: rakit-flow-forward 0.9s linear infinite;
+.dark .g-hero-card {
+  background-color: #202124;
+  background-image:
+    radial-gradient(at 10% 14%, rgba(66, 133, 244, 0.16) 0px, transparent 52%),
+    radial-gradient(at 90% 16%, rgba(251, 188, 4, 0.1) 0px, transparent 48%),
+    radial-gradient(at 84% 88%, rgba(52, 168, 83, 0.13) 0px, transparent 50%),
+    radial-gradient(at 16% 90%, rgba(234, 67, 53, 0.12) 0px, transparent 46%);
+  border-color: #3c4043;
 }
 
-.rakit-wire-flow-reverse {
-  animation: rakit-flow-reverse 0.9s linear infinite;
+.g-surface-card {
+  background-color: var(--card-bg);
+  border-color: var(--panel-border);
+  box-shadow:
+    0 1px 2px rgba(60, 64, 67, 0.12),
+    0 1px 3px 1px rgba(60, 64, 67, 0.06);
+}
+
+.dark .g-surface-card {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+}
+
+/* Crisp elevated panel shadow so adjacent cards separate clearly in Light & Dark mode */
+.g-panel-shadow {
+  box-shadow:
+    0 6px 20px rgba(32, 33, 36, 0.11),
+    0 2px 6px rgba(32, 33, 36, 0.08);
+}
+
+.dark .g-panel-shadow {
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.45),
+    0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+/* Lightweight color/border/shadow transition utility (Motion handles transforms) */
+.g-btn {
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 /* Thin custom scrollbars for panels on compact screens */
@@ -66,10 +326,10 @@ body {
 }
 
 .rakit-scroll::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #dadce0;
   border-radius: 9999px;
 }
 
 .dark .rakit-scroll::-webkit-scrollbar-thumb {
-  background: #475569;
+  background: #5f6368;
 }
