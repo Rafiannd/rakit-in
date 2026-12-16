@@ -1,36 +1,50 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Rakit.in — Simulator Elektronika & Mikrokontroler Interaktif
 
-## Getting Started
+Rakit.in adalah simulator rangkaian elektronika interaktif berbasis Next.js dengan breadboard virtual, solver rangkaian (MNA), Tutor AI Sokratik (CBM Offline + Gemini Failover), serta Code Editor Arduino Uno R3 & ESP32.
 
-First, run the development server:
+## Menjalankan Proyek Secara Lokal (Tim)
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+1. **Clone & install dependensi:**
+   ```bash
+   git clone https://github.com/Rafiannd/rakit-in.git
+   cd rakit-in
+   npm install
+   ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+2. **Konfigurasi Environment Variables (`.env`):**
+   - Salin file template `.env.example` menjadi `.env`:
+     ```bash
+     cp .env.example .env
+     ```
+     *(Di Windows PowerShell: `Copy-Item .env.example .env`)*
+   - Isi variabel `GEMINI_API_KEYS` di dalam `.env` dengan daftar API key Gemini yang dibagikan secara privat oleh tim (dipisahkan koma tanpa spasi):
+     ```env
+     GEMINI_API_KEYS=key_1,key_2,key_3
+     GEMINI_MODEL=gemini-3.5-flash-lite
+     ```
+   - **Penting:** Jangan pernah meng-commit atau mem-push file `.env` ke GitHub. File `.env` sudah otomatis diabaikan oleh `.gitignore`.
+   - Tanpa `GEMINI_API_KEYS`, aplikasi tetap berjalan 100% menggunakan **Lapis 1 CBM Offline** untuk Tutor AI.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+3. **Jalankan server development:**
+   ```bash
+   npm run dev
+   ```
+   Buka [http://localhost:3000](http://localhost:3000) di browser.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+4. **Menjalankan Pengujian:**
+   ```bash
+   npm test
+   npm run lint
+   ```
 
-## Learn More
+## Deploy Online (Vercel / Hosting Next.js)
 
-To learn more about Next.js, take a look at the following resources:
+Karena endpoint API (`/api/chat` dan `/api/ai-guide`) berjalan di sisi server Next.js, gunakan platform yang mendukung runtime Next.js (seperti **Vercel**, **Netlify**, **Railway**, atau **Render** — jangan menggunakan GitHub Pages statis).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Langkah deploy di **Vercel**:
+1. Hubungkan repository GitHub `Rafiannd/rakit-in` ke project baru di [Vercel](https://vercel.com/new).
+2. Masuk ke **Project Settings → Environment Variables**, lalu tambahkan:
+   - `GEMINI_API_KEYS` = *(daftar API key Gemini dipisah koma tanpa spasi)*
+   - `GEMINI_MODEL` = `gemini-3.5-flash-lite`
+3. Klik **Deploy** (atau **Redeploy** jika project sudah ada).
+4. Semua API key tersimpan aman di server Vercel tanpa pernah masuk ke GitHub atau terekspos di browser pengguna.
