@@ -122,12 +122,61 @@ function renderFormattedText(text: string): React.ReactNode {
     }
     return (
       <React.Fragment key={`tb-${bIdx}`}>
-        {block.lines.map((lineNodes, lIdx) => (
-          <React.Fragment key={`tb-${bIdx}-l-${lIdx}`}>
-            {renderInlineNodes(lineNodes, `tb-${bIdx}-l-${lIdx}`)}
-            {lIdx < block.lines.length - 1 && <br />}
-          </React.Fragment>
-        ))}
+        {block.richLines.map((rl, lIdx) => {
+          const key = `tb-${bIdx}-l-${lIdx}`;
+          const content = renderInlineNodes(rl.nodes, key);
+
+          if (rl.heading) {
+            return (
+              <div
+                key={key}
+                className="mt-1.5 mb-0.5 font-bold text-[#202124] dark:text-[#E8EAED]"
+              >
+                {content}
+              </div>
+            );
+          }
+
+          if (rl.quoted || rl.bullet) {
+            const inner = rl.bullet ? (
+              <div className="flex items-start gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="mt-0.5 shrink-0 font-bold text-[#1A73E8] dark:text-[#8AB4F8]"
+                >
+                  •
+                </span>
+                <span className="min-w-0 flex-1">{content}</span>
+              </div>
+            ) : (
+              <div>{content}</div>
+            );
+
+            if (rl.quoted) {
+              return (
+                <div
+                  key={key}
+                  className="my-0.5 border-l-2 border-[#1A73E8]/50 pl-2.5 text-[#3C4043] dark:border-[#8AB4F8]/50 dark:text-[#BDC1C6]"
+                >
+                  {inner}
+                </div>
+              );
+            }
+
+            return (
+              <div key={key} className="my-0.5">
+                {inner}
+              </div>
+            );
+          }
+
+          return (
+            <React.Fragment key={key}>
+              {content}
+              {lIdx < block.richLines.length - 1 && <br />}
+            </React.Fragment>
+          );
+        })}
       </React.Fragment>
     );
   });

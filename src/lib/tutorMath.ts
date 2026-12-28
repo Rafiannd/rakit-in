@@ -64,9 +64,16 @@ export type TutorInlineNode =
   | { type: "strong"; children: TutorInlineNode[] }
   | { type: "em"; children: TutorInlineNode[] };
 
+export interface TutorRichLine {
+  quoted: boolean;
+  bullet: boolean;
+  heading: boolean;
+  nodes: TutorInlineNode[];
+}
+
 export type TutorBlockNode =
   | { type: "math-block"; content: string }
-  | { type: "text-block"; lines: TutorInlineNode[][] };
+  | { type: "text-block"; lines: TutorInlineNode[][]; richLines: TutorRichLine[] };
 
 function matchInlineMathAt(
   input: string,
@@ -240,6 +247,36 @@ export function parseTutorInlineNodes(line: string, depth = 0): TutorInlineNode[
   return nodes;
 }
 
+function parseRichLine(rawLine: string): TutorRichLine {
+  let s = rawLine;
+  let quoted = false;
+  let bullet = false;
+  let heading = false;
+
+  // Strip one or more Markdown blockquote markers ("> ")
+  while (/^\s*>\s?/.test(s)) {
+    quoted = true;
+    s = s.replace(/^\s*>\s?/, "");
+  }
+
+  // Strip Markdown headings ("### ")
+  if (/^\s*#{1,4}\s+/.test(s)) {
+    heading = true;
+    s = s.replace(/^\s*#{1,4}\s+/, "");
+  } else if (/^\s*[*+-]\s+/.test(s)) {
+    // Strip Markdown unordered bullet markers ("* ", "- ", "+ ")
+    bullet = true;
+    s = s.replace(/^\s*[*+-]\s+/, "");
+  }
+
+  return {
+    quoted,
+    bullet,
+    heading,
+    nodes: parseTutorInlineNodes(s),
+  };
+}
+
 /**
  * Splits tutor text into block math ($$...$$ or \[...\]) and rich text blocks
  * whose lines support nested Markdown + inline KaTeX math.
@@ -253,8 +290,12 @@ export function parseTutorRichBlocks(text: string): TutorBlockNode[] {
 
   const pushTextBlock = (raw: string) => {
     if (!raw) return;
-    const lines = raw.split("\n").map((ln) => parseTutorInlineNodes(ln));
-    blocks.push({ type: "text-block", lines });
+    const richLines = raw.split("\n").map((ln) => parseRichLine(ln));
+    blocks.push({
+      type: "text-block",
+      lines: richLines.map((rl) => rl.nodes),
+      richLines,
+    });
   };
 
   while ((match = blockMathRegex.exec(text)) !== null) {

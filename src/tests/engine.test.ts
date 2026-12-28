@@ -2635,6 +2635,23 @@ test("C4: KaTeX renders stacked fractions, offline CBM emits LaTeX formulas & re
   );
   assert.equal(richBlocks.length, 2);
   assert.equal(richBlocks[1].type, "math-block");
+
+  // Markdown blockquotes & bullet lists (> * ..., * ..., - ...) must strip raw markers
+  const bulletBlocks = parseTutorRichBlocks(
+    "> * Pastikan nilai resistor $100\\ \\Omega$ hingga $330\\ \\Omega$.\n* Periksa polaritas LED.\n- Klik tombol **Uji Rangkaian**."
+  );
+  assert.equal(bulletBlocks.length, 1);
+  assert.equal(bulletBlocks[0].type, "text-block");
+  if (bulletBlocks[0].type === "text-block") {
+    assert.equal(bulletBlocks[0].richLines[0].quoted, true);
+    assert.equal(bulletBlocks[0].richLines[0].bullet, true);
+    assert.equal(bulletBlocks[0].richLines[1].bullet, true);
+    assert.equal(bulletBlocks[0].richLines[2].bullet, true);
+    for (const rl of bulletBlocks[0].richLines) {
+      assert.equal(flattenText(rl.nodes).includes("*"), false, "Bullet markers must be stripped");
+      assert.equal(flattenText(rl.nodes).includes(">"), false, "Blockquote markers must be stripped");
+    }
+  }
 });
 
 test("C5 & C6: Bab 4 rejects untouched starter skeleton/broken code, passes valid sketch; catalog chapters synced", () => {
