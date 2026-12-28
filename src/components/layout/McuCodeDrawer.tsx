@@ -32,6 +32,7 @@ const McuCodeEditor = dynamic(
     ),
   }
 );
+import { getQuestById } from "@/data/quests";
 import {
   getDefaultTemplate,
   getTemplatesForBoard,
@@ -50,28 +51,7 @@ import { useIsClient } from "@/lib/useIsClient";
 import { useCircuitStore } from "@/store/useCircuitStore";
 import { useQuestStore } from "@/store/useQuestStore";
 
-const CODE_STORAGE_PREFIX = "rakitin:mcu-code:v1:";
 const BAUD_STORAGE_KEY = "rakitin:mcu-baud:v1";
-
-function loadSavedCode(board: McuBoardType): string {
-  if (typeof window === "undefined") return getDefaultTemplate(board).code;
-  try {
-    const raw = window.localStorage.getItem(`${CODE_STORAGE_PREFIX}${board}`);
-    if (raw && raw.trim().length > 0) return raw;
-  } catch {
-    // Ignore storage restriction
-  }
-  return getDefaultTemplate(board).code;
-}
-
-function saveCodeToStorage(board: McuBoardType, code: string) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${CODE_STORAGE_PREFIX}${board}`, code);
-  } catch {
-    // Ignore storage quota errors
-  }
-}
 
 export function McuCodeDrawer() {
   const mounted = useIsClient();
@@ -86,17 +66,16 @@ export function McuCodeDrawer() {
   const codeBoardType = useCircuitStore((s) => s.codeBoardType);
   const setCodeBoardType = useCircuitStore((s) => s.setCodeBoardType);
   const setCodeRunning = useCircuitStore((s) => s.setCodeRunning);
+  const setCodeDiagnostics = useCircuitStore((s) => s.setCodeDiagnostics);
+  const setProjectMcuCode = useCircuitStore((s) => s.setProjectMcuCode);
   const isMobileViewport = useCircuitStore((s) => s.isMobileViewport);
   const project = useCircuitStore((s) => s.project);
   const appMode = useQuestStore((s) => s.appMode);
+  const activeQuestId = useQuestStore((s) => s.activeQuestId);
   const addComponent = useCircuitStore((s) => s.addComponent);
   const openCodeEditorForMcu = useCircuitStore((s) => s.openCodeEditorForMcu);
 
-  const [codesByBoard, setCodesByBoard] = useState<Record<McuBoardType, string>>(() => ({
-    "arduino-uno": getDefaultTemplate("arduino-uno").code,
-    "esp32-devkit": getDefaultTemplate("esp32-devkit").code,
-  }));
-  const hydratedCodeRef = useRef(false);
+  const hydratedBaudRef = useRef(false);
 
   const [isRunning, setIsRunning] = useState(false);
   const [bottomTab, setBottomTab] = useState<"serial" | "console">("serial");
@@ -139,15 +118,11 @@ export function McuCodeDrawer() {
     return runnerRef.current;
   }, []);
 
-  // Hydrate saved sketches from localStorage on client mount
+  // Hydrate saved baud rate preference on client mount
   useEffect(() => {
-    if (!mounted || hydratedCodeRef.current) return;
-    hydratedCodeRef.current = true;
+    if (!mounted || hydratedBaudRef.current) return;
+    hydratedBaudRef.current = true;
     queueMicrotask(() => {
-      setCodesByBoard({
-        "arduino-uno": loadSavedCode("arduino-uno"),
-        "esp32-devkit": loadSavedCode("esp32-devkit"),
-      });
       try {
         const savedBaud = Number(window.localStorage.getItem(BAUD_STORAGE_KEY));
         if (savedBaud === 9600 || savedBaud === 115200) {
@@ -160,9 +135,22 @@ export function McuCodeDrawer() {
   }, [mounted]);
 
   const activeBoard: McuBoardType = codeBoardType;
-  const activeCode = codesByBoard[activeBoard];
+  const activeQuest = useMemo(
+    () => (appMode === "quest" && activeQuestId ? getQuestById(activeQuestId) : undefined),
+    [appMode, activeQuestId]
+  );
+  const questStarterCode = activeQuest?.starterMcuCode?.[activeBoard];
+  const activeCode =
+    project.mcuCodes?.[activeBoard] ??
+    questStarterCode ??
+    getDefaultTemplate(activeBoard).code;
   const boardSpec = MCU_BOARD_SPECS[activeBoard];
   const templates = useMemo(() => getTemplatesForBoard(activeBoard), [activeBoard]);
+
+  // Keep store diagnostics in sync so AI Tutor can read live compile/runtime errors
+  useEffect(() => {
+    setCodeDiagnostics(diagnostics);
+  }, [diagnostics, setCodeDiagnostics]);
 
   // Match target MCU component on canvas (selected target ID or first matching board type)
   const targetMcu = useMemo(() => {
@@ -217,6 +205,8 @@ export function McuCodeDrawer() {
       queueMicrotask(() => {
         setIsRunning(false);
         setCodeRunning(false);
+        setDiagnostics([]);
+        setVerifyBanner(null);
       });
     };
   }, [project.id, setCodeRunning]);
@@ -240,8 +230,7 @@ export function McuCodeDrawer() {
   }, [serialLog, bottomTab]);
 
   const updateActiveCode = (nextCode: string) => {
-    setCodesByBoard((prev) => ({ ...prev, [activeBoard]: nextCode }));
-    saveCodeToStorage(activeBoard, nextCode);
+    setProjectMcuCode(activeBoard, nextCode);
     setVerifyBanner(null);
   };
 
@@ -488,6 +477,16 @@ export function McuCodeDrawer() {
 
   const handleResetCode = () => {
     handleStop();
+    if (questStarterCode) {
+      updateActiveCode(questStarterCode);
+      setDiagnostics([]);
+      setSerialLog("");
+      setVerifyBanner({
+        ok: true,
+        message: "Kode direset ke kerangka awal misi",
+      });
+      return;
+    }
     const def = getDefaultTemplate(activeBoard);
     updateActiveCode(def.code);
     setDiagnostics([]);

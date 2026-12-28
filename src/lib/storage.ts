@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import { sanitizeCircuitElements } from "@/lib/shareCircuit";
+import { sanitizeCircuitElements, sanitizeMcuCodes } from "@/lib/shareCircuit";
 import type { CircuitProject, LearningProgress } from "@/types/circuit";
 
 interface RakitInDBSchema extends DBSchema {
@@ -269,6 +269,8 @@ export function parseImportedProjectJson(rawText: string): ParsedImportedProject
       )
     : undefined;
 
+  const mcuCodes = sanitizeMcuCodes(candidate.mcuCodes);
+
   return {
     project: {
       id:
@@ -284,6 +286,7 @@ export function parseImportedProjectJson(rawText: string): ParsedImportedProject
       components,
       wires,
       ...(validNotes && validNotes.length > 0 ? { notes: validNotes } : {}),
+      ...(mcuCodes ? { mcuCodes } : {}),
       updatedAt: Date.now(),
       version: 1,
     },
@@ -455,6 +458,7 @@ export function parseImportedProgressJson(rawText: string): {
       }
       skippedComponents += sanitized.skippedComponents;
       skippedWires += sanitized.skippedWires;
+      const mcuCodes = sanitizeMcuCodes(c.mcuCodes);
       questCircuits.push({
         id: c.id,
         name:
@@ -462,6 +466,7 @@ export function parseImportedProgressJson(rawText: string): {
         description: typeof c.description === "string" ? c.description : "",
         components: sanitized.components,
         wires: sanitized.wires,
+        ...(mcuCodes ? { mcuCodes } : {}),
         updatedAt: Date.now(),
         version: 1,
       });

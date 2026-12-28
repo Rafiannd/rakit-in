@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { COMPONENT_CATALOG } from "@/data/componentCatalog";
 import { getQuestById, QUESTS } from "@/data/quests";
 import {
   QUEST_GHOST_BLUEPRINTS,
@@ -19,7 +20,15 @@ import { evaluateLiveQuestSteps } from "@/engine/questStepTracker";
 import { validateQuestCircuit } from "@/engine/questValidator";
 import { simulateCircuit } from "@/engine/simulateCircuit";
 import { generateTruthTable } from "@/engine/truthTableGenerator";
-import { useCircuitStore } from "@/store/useCircuitStore";
+import {
+  cloneComponentProps,
+  cloneSnapshot,
+  useCircuitStore,
+} from "@/store/useCircuitStore";
+import {
+  parseTutorMathSegments,
+  renderLatexToHtml,
+} from "@/lib/tutorMath";
 import { shouldAutoOpenPlacementGuide } from "@/store/useQuestStore";
 import { buildCircuitSummaryText } from "@/lib/circuitSummary";
 import { snapComponentToBreadboardIfNear } from "@/lib/breadboardSeating";
@@ -377,10 +386,29 @@ test("Quest Ghost Wires resolve cleanly across all 10 quests and assembled bluep
       to: resolveTestAnchor(spec.to, assembledComps, bb.id),
     }));
 
+    const assembledMcuCodes =
+      quest.id === "q4-1-arduino-led"
+        ? {
+            "arduino-uno":
+              "void setup() { pinMode(13, OUTPUT); }\nvoid loop() { digitalWrite(13, HIGH); delay(500); digitalWrite(13, LOW); delay(500); }",
+          }
+        : quest.id === "q4-2-arduino-servo-pwm"
+          ? {
+              "arduino-uno":
+                "#include <Servo.h>\nServo s;\nvoid setup() { s.attach(9); }\nvoid loop() { s.write(36); delay(500); s.write(144); delay(500); }",
+            }
+          : quest.id === "q4-3-esp32-ldr-rgb"
+            ? {
+                "esp32-devkit":
+                  "void setup() {\n  pinMode(2, OUTPUT);\n}\nvoid loop() {\n  int v = analogRead(32);\n  digitalWrite(2, v < 2000 ? HIGH : LOW);\n  delay(200);\n}",
+              }
+            : starter.mcuCodes;
+
     const assembledProject = {
       ...starter,
       components: assembledComps,
       wires: assembledWires,
+      ...(assembledMcuCodes ? { mcuCodes: assembledMcuCodes } : {}),
     };
 
     const validation = validateQuestCircuit(quest, assembledProject, "VDC");
@@ -2151,8 +2179,14 @@ test("Paket A mission validators: 1.02 switch OFF, 1.03 tag, 3.01 diode series, 
     { id: "w41-2", color: "#F59E0B", from: { kind: "pin", componentId: "r41", pinId: "p2" }, to: { kind: "pin", componentId: "l41", pinId: "a" } },
     { id: "w41-3", color: "#111827", from: { kind: "pin", componentId: "l41", pinId: "k" }, to: { kind: "pin", componentId: uno41.id, pinId: "gnd" } },
   ];
-  const res41 = validateQuestCircuit(q41, { ...p41Base, components: p41Comps, wires: p41Wires }, "VDC");
-  assert.equal(res41.passed, true, "4.01 must pass when LED is connected to Arduino Uno D9~");
+  const validQ41Code =
+    "void setup() { pinMode(9, OUTPUT); }\nvoid loop() { digitalWrite(9, HIGH); delay(500); digitalWrite(9, LOW); delay(500); }";
+  const res41 = validateQuestCircuit(
+    q41,
+    { ...p41Base, components: p41Comps, wires: p41Wires, mcuCodes: { "arduino-uno": validQ41Code } },
+    "VDC"
+  );
+  assert.equal(res41.passed, true, "4.01 must pass when LED is connected to Arduino Uno D9~ with valid code");
 
   // 4.02: Servo PWM must PASS even if running MCU sketch set pwmOutputs.d9 / gpioModes.d9 without mutating live props
   const q42 = QUESTS.find((q) => q.id === "q4-2-arduino-servo-pwm")!;
@@ -2166,7 +2200,13 @@ test("Paket A mission validators: 1.02 switch OFF, 1.03 tag, 3.01 diode series, 
     { id: "w42-2", color: "#111827", from: { kind: "pin", componentId: uno42.id, pinId: "gnd" }, to: { kind: "pin", componentId: servo42.id, pinId: "gnd" } },
     { id: "w42-3", color: "#F59E0B", from: { kind: "pin", componentId: uno42.id, pinId: "d9" }, to: { kind: "pin", componentId: servo42.id, pinId: "sig" } },
   ];
-  const res42 = validateQuestCircuit(q42, { ...p42Base, wires: p42Wires }, "VDC");
+  const validQ42Code =
+    "#include <Servo.h>\nServo servoSaya;\nvoid setup() { servoSaya.attach(9); }\nvoid loop() { servoSaya.write(36); delay(500); servoSaya.write(144); delay(500); }";
+  const res42 = validateQuestCircuit(
+    q42,
+    { ...p42Base, wires: p42Wires, mcuCodes: { "arduino-uno": validQ42Code } },
+    "VDC"
+  );
   assert.equal(res42.passed, true, "4.02 must pass even when pwmOutputs.d9/gpioModes.d9 were set by active sketch");
   assert.equal(uno42.props.pwmOutputs?.d9, 0.99, "4.02 validator must not mutate live user props");
   assert.equal(uno42.props.gpioModes?.d9, "INPUT");
@@ -2191,8 +2231,14 @@ test("Paket A mission validators: 1.02 switch OFF, 1.03 tag, 3.01 diode series, 
     { id: "w43-6", color: "#10B981", from: { kind: "pin", componentId: "r43-rgb", pinId: "p2" }, to: { kind: "pin", componentId: "rgb43", pinId: "g" } },
     { id: "w43-7", color: "#111827", from: { kind: "pin", componentId: "rgb43", pinId: "k" }, to: { kind: "pin", componentId: esp43.id, pinId: "gnd" } },
   ];
-  const res43 = validateQuestCircuit(q43, { ...p43Base, components: p43Comps, wires: p43Wires }, "VDC");
-  assert.equal(res43.passed, true, "4.03 must pass using GPIO18 and 330 Ohm on RGB Green channel");
+  const validQ43Code =
+    "void setup() {\n  pinMode(18, OUTPUT);\n}\nvoid loop() {\n  int ldr = analogRead(32);\n  digitalWrite(18, ldr < 2000 ? HIGH : LOW);\n  delay(200);\n}";
+  const res43 = validateQuestCircuit(
+    q43,
+    { ...p43Base, components: p43Comps, wires: p43Wires, mcuCodes: { "esp32-devkit": validQ43Code } },
+    "VDC"
+  );
+  assert.equal(res43.passed, true, "4.03 must pass using GPIO18 and 330 Ohm on RGB Green channel with valid code");
 });
 
 test("safetyChecker detects direct 5V/3V3 -> GND short circuits on Arduino Uno and ESP32 without false positives", () => {
@@ -2479,4 +2525,141 @@ test("Ghost Integrity Guard across all 13 missions: consistent parts, breadboard
     Math.hypot(resGhost.fromCenterX - (resGhost.x + resGhost.width / 2), resGhost.fromCenterY - (resGhost.y + resGhost.height / 2)) > 50,
     "Floating misplaced component must draw guiding arrow from its actual canvas center to the green ghost slot"
   );
+});
+
+test("C2 & C3: Project mcuCodes round-trip via share URL & JSON import, and Undo snapshot deep-clones MCU props", () => {
+  const base = createStarterProject();
+  const sampleUnoCode = "void setup() { pinMode(9, OUTPUT); }\nvoid loop() { digitalWrite(9, HIGH); }";
+  const withCode = {
+    ...base,
+    components: [
+      ...base.components,
+      {
+        id: "uno-c3",
+        type: "arduino-uno" as const,
+        x: 64,
+        y: 64,
+        rotation: 0 as const,
+        props: {
+          enabled: true,
+          gpioOutputs: { d13: true, d9: false },
+          gpioModes: { d13: "OUTPUT" as const },
+          pwmOutputs: { d9: 0.5 },
+        },
+      },
+    ],
+    mcuCodes: { "arduino-uno": sampleUnoCode },
+  };
+
+  // C2: Share URL round-trip preserves mcuCodes
+  const hash = encodeCircuitToHash(withCode);
+  const decoded = decodeCircuitFromHash(hash);
+  assert.ok(decoded, "Decoded shared project with mcuCodes must be valid");
+  assert.equal(decoded.mcuCodes?.["arduino-uno"], sampleUnoCode);
+
+  // C2: JSON project import preserves mcuCodes
+  const imported = parseImportedProjectJson(JSON.stringify({ schema: "rakit-in-v1", project: withCode }));
+  assert.equal(imported.project.mcuCodes?.["arduino-uno"], sampleUnoCode);
+
+  // C3: Deep clone isolates nested MCU props in Undo/Redo snapshots
+  const snap = cloneSnapshot(withCode);
+  const liveUno = withCode.components.find((c) => c.id === "uno-c3")!;
+  liveUno.props.gpioOutputs!.d13 = false;
+  liveUno.props.pwmOutputs!.d9 = 0.95;
+  liveUno.props.gpioModes!.d13 = "INPUT";
+
+  const snapUno = snap.components.find((c) => c.id === "uno-c3")!;
+  assert.equal(snapUno.props.gpioOutputs?.d13, true, "Snapshot gpioOutputs must not mutate when live props change");
+  assert.equal(snapUno.props.pwmOutputs?.d9, 0.5, "Snapshot pwmOutputs must not mutate when live props change");
+  assert.equal(snapUno.props.gpioModes?.d13, "OUTPUT", "Snapshot gpioModes must not mutate when live props change");
+
+  const directClonedProps = cloneComponentProps(liveUno.props);
+  assert.notEqual(directClonedProps.gpioOutputs, liveUno.props.gpioOutputs);
+});
+
+test("C4: KaTeX renders stacked fractions, offline CBM emits LaTeX formulas & reads MCU code diagnostics", () => {
+  const segments = parseTutorMathSegments("Harga $50 dan rumus $$R = \\frac{V_{\\text{sumber}} - V_{\\text{LED}}}{I}$$ selesai.");
+  assert.equal(segments.some((s) => s.type === "math-block" && s.content.includes("\\frac")), true);
+  const html = renderLatexToHtml("R = \\frac{5 - 2}{0.015}", true);
+  assert.ok(html.includes("katex"), "KaTeX must render katex container");
+  assert.ok(html.includes("mfrac"), "KaTeX must render stacked vertical fraction (.mfrac)");
+
+  const starter = createStarterProject();
+  const sim = simulateCircuit(starter.components, starter.wires, "VDC", true);
+  const diag = analyzeCircuitWithCbm(starter, sim, null, null);
+
+  const ohmReply = answerQuestionOffline("Rumus resistor LED", diag, starter, sim, null);
+  assert.ok(ohmReply.includes("\\frac{"), "Offline CBM Ohm reply must format stacked LaTeX fraction");
+
+  const codeErrorReply = answerQuestionOffline(
+    "Kenapa kode saya error?",
+    diag,
+    starter,
+    sim,
+    null,
+    {
+      board: "arduino-uno",
+      code: "void setup() { pinMode(2, OUTPUT); }\nvoid loop() {}",
+      diagnostics: [{ line: 1, severity: "error", message: "Pin 2 tidak tersedia pada board Arduino Uno R3." }],
+    }
+  );
+  assert.ok(codeErrorReply.includes("Baris 1"), "Offline CBM must report active MCU code error line");
+  assert.ok(codeErrorReply.includes("Pin 2"), "Offline CBM must include active MCU code error details");
+});
+
+test("C5 & C6: Bab 4 rejects untouched starter skeleton/broken code, passes valid sketch; catalog chapters synced", () => {
+  const q41 = getQuestById("q4-1-arduino-led")!;
+  const p41Base = q41.createStarterProject();
+  const uno41 = p41Base.components.find((c) => c.type === "arduino-uno")!;
+  const p41Comps: PlacedComponent[] = [
+    ...p41Base.components,
+    { id: "r41-c5", type: "resistor", x: 100, y: 80, rotation: 0, props: { resistance: 220 } },
+    { id: "l41-c5", type: "led", x: 200, y: 80, rotation: 0, props: { ledColor: "merah" } },
+  ];
+  const p41Wires: Wire[] = [
+    { id: "wc5-1", color: "#3B82F6", from: { kind: "pin", componentId: uno41.id, pinId: "d13" }, to: { kind: "pin", componentId: "r41-c5", pinId: "p1" } },
+    { id: "wc5-2", color: "#F59E0B", from: { kind: "pin", componentId: "r41-c5", pinId: "p2" }, to: { kind: "pin", componentId: "l41-c5", pinId: "a" } },
+    { id: "wc5-3", color: "#111827", from: { kind: "pin", componentId: "l41-c5", pinId: "k" }, to: { kind: "pin", componentId: uno41.id, pinId: "gnd" } },
+  ];
+
+  // Untouched commented starter skeleton must FAIL code check even when hardware wiring is correct
+  const resSkeleton = validateQuestCircuit(q41, { ...p41Base, components: p41Comps, wires: p41Wires }, "VDC");
+  assert.equal(resSkeleton.passed, false, "4.01 must fail when student has not filled in starter code skeleton");
+  assert.equal(resSkeleton.checks.find((c) => c.id === "mcu-code")?.passed, false);
+
+  // Broken code (invalid pin) must FAIL
+  const resBroken = validateQuestCircuit(
+    q41,
+    {
+      ...p41Base,
+      components: p41Comps,
+      wires: p41Wires,
+      mcuCodes: { "arduino-uno": "void setup() { pinMode(2, OUTPUT); }\nvoid loop() { digitalWrite(2, HIGH); }" },
+    },
+    "VDC"
+  );
+  assert.equal(resBroken.passed, false, "4.01 must fail when sketch has invalid pin error");
+
+  // Valid code must PASS
+  const resValid = validateQuestCircuit(
+    q41,
+    {
+      ...p41Base,
+      components: p41Comps,
+      wires: p41Wires,
+      mcuCodes: { "arduino-uno": "void setup() { pinMode(13, OUTPUT); }\nvoid loop() { digitalWrite(13, HIGH); delay(500); }" },
+    },
+    "VDC"
+  );
+  assert.equal(resValid.passed, true, "4.01 must pass when both wiring and sketch are valid");
+
+  // C6: Component catalog chapter metadata alignment
+  assert.equal(COMPONENT_CATALOG["diode-1n4007"].chapter, "Bab 3");
+  assert.equal(COMPONENT_CATALOG["transistor-2n2222"].chapter, "Bab 3");
+  assert.equal(COMPONENT_CATALOG["arduino-uno"].chapter, "Bab 4");
+  assert.equal(COMPONENT_CATALOG["esp32-devkit"].chapter, "Bab 4");
+  assert.equal(COMPONENT_CATALOG["servo-sg90"].chapter, "Bab 4");
+  assert.equal(COMPONENT_CATALOG["rgb-led"].chapter, "Bab 4");
+  assert.equal(COMPONENT_CATALOG.ldr.chapter, "Bab 4");
+  assert.equal(COMPONENT_CATALOG["ultrasonic-hcsr04"].chapter, "Bab 4");
 });

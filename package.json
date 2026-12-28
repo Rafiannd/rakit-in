@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node scripts/run-tests.mjs",
+    "test:e2e": "playwright test",
     "check:leak": "node scripts/check-security.mjs",
     "check:types": "tsc --noEmit",
     "check:fix": "eslint . --fix",
@@ -24,6 +25,7 @@
     "@google/genai": "^3.9.0",
     "@serwist/next": "^9.6.0",
     "idb": "^8.0.4",
+    "katex": "^0.19.4",
     "lucide-react": "^1.88.0",
     "motion": "^15.0.2",
     "next": "16.5.0",
@@ -34,8 +36,10 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4.3.3",
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/katex": "^0.16.8",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",

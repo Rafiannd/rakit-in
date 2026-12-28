@@ -56,7 +56,7 @@ function mapDiagnosticToCbmHit(
         explanation:
           "LED standar hanya aman hingga 25 mA. Jika resistor terlalu kecil atau tidak ada resistor seri, arus langsung merusak LED.",
         socraticQuestion:
-          "Dengan rumus R = (V_sumber - V_LED) / I_target, jika V_sumber = 5V, V_LED ≈ 2V, dan target arus 15 mA (0.015 A), berapa Ohm nilai resistor minimal yang dibutuhkan?",
+          "Dengan rumus $R = \\frac{V_{\\text{sumber}} - V_{\\text{LED}}}{I_{\\text{target}}}$, jika $V_{\\text{sumber}} = 5\\,\\text{V}$, $V_{\\text{LED}} \\approx 2\\,\\text{V}$, dan target arus $15\\,\\text{mA} = 0{,}015\\,\\text{A}$, berapa Ohm nilai resistor minimal yang dibutuhkan?",
         hint: "Klik komponen resistor di rangkaianmu lalu ubah nilainya menjadi sekitar 220 Ω – 330 Ω.",
       };
     }
@@ -79,9 +79,9 @@ function mapDiagnosticToCbmHit(
         sourceCode: diag.code,
         title: "Kendala C5: Disipasi Daya Resistor Melebihi 0.25 W",
         explanation:
-          "Daya panas P = V² / R melampaui kapasitas resistor seperempat watt (250 mW).",
+          "Daya panas $P = \\frac{V^2}{R}$ melampaui kapasitas resistor seperempat watt ($250\\,\\text{mW}$).",
         socraticQuestion:
-          "Menurut rumus P = V² / R, apa yang harus dilakukan terhadap nilai R atau tegangan sumber agar panasnya turun?",
+          "Menurut rumus $P = \\frac{V^2}{R}$, apa yang harus dilakukan terhadap nilai $R$ atau tegangan sumber agar panasnya turun?",
         hint: "Naikkan nilai resistansi resistor atau turunkan tegangan DC Supply.",
       };
     case "IC_POWER_MISSING":
@@ -224,12 +224,23 @@ export function analyzeCircuitWithCbm(
   };
 }
 
+export interface OfflineMcuContext {
+  board: "arduino-uno" | "esp32-devkit";
+  code: string;
+  diagnostics?: Array<{
+    line: number;
+    message: string;
+    severity: "error" | "warning" | "info";
+  }>;
+}
+
 export function answerQuestionOffline(
   question: string,
   diagnosis: CbmDiagnosis,
   project: CircuitProject,
   simulation: SimulationResult,
-  activeQuest: QuestDefinition | null
+  activeQuest: QuestDefinition | null,
+  mcuContext?: OfflineMcuContext | null
 ): string {
   const guard = evaluateRagGuardrail(question, { hasCircuitContext: true });
   if (!guard.allowed && guard.refusalReply) {
@@ -249,10 +260,60 @@ export function answerQuestionOffline(
   const firstLedState = ledEntries[0]?.[1];
   const avoSummary = `Avometer (${simulation.avometer.mode}): ${simulation.avometer.displayValue} ${simulation.avometer.unit}`.trim();
 
-  if (q.includes("ohm") || q.includes("resistor") || q.includes("hambatan") || q.includes("gosong") || q.includes("panas")) {
+  if (
+    q.includes("kode") ||
+    q.includes("error") ||
+    q.includes("baris") ||
+    q.includes("sintaks") ||
+    q.includes("syntax") ||
+    q.includes("sketch") ||
+    q.includes("compile")
+  ) {
+    const errors = (mcuContext?.diagnostics ?? []).filter(
+      (d) => d.severity === "error"
+    );
+    if (errors.length > 0) {
+      const list = errors
+        .slice(0, 3)
+        .map((e) => `• **Baris ${e.line}:** ${e.message}`)
+        .join("\n");
+      return finalizeReply([
+        `Aku membaca **${errors.length} error** di Code Editor (${mcuContext?.board === "esp32-devkit" ? "ESP32" : "Arduino Uno R3"}):\n${list}`,
+        "Perbaiki baris yang disorot merah di editor, lalu klik **Verify** dan **Run** lagi. Pastikan setiap perintah diakhiri titik koma `;` dan nomor pin sesuai daftar pin board aktif.",
+      ]);
+    }
+    if (mcuContext?.code?.trim()) {
+      return finalizeReply([
+        `Kode aktifmu pada **${mcuContext.board === "esp32-devkit" ? "ESP32 DevKit V1" : "Arduino Uno R3"}** belum mencatat error kompilasi.`,
+        "Coba klik **Verify** di Code Editor untuk mengecek sintaks & pin, lalu pastikan kabel di breadboard terhubung ke nomor pin yang sama dengan yang ditulis di kode!",
+      ]);
+    }
+  }
+
+  if (q.includes("pembagi") || q.includes("potensio") || q.includes("divider")) {
     return finalizeReply([
-      "Berdasarkan prinsip **Hukum Ohm**, arus pada rangkaian seri LED dihitung dengan `I = (V_sumber - V_LED) / R`.",
-      "Untuk LED merah (V_LED ≈ 2V) pada sumber 5V dan target arus aman ~13–15 mA, nilai resistor ideal adalah `(5V - 2V) / 0.015A = 200 Ω` (umumnya dipakai **220 Ω** atau **330 Ω**). Untuk GPIO ESP32 3.3V cukup pakai **100–220 Ω**.",
+      "Pada rangkaian **Pembagi Tegangan** (Potensiometer atau LDR + Resistor), tegangan keluaran dihitung dengan rumus bersusun:",
+      "$$V_{\\text{out}} = V_{\\text{in}} \\cdot \\frac{R_2}{R_1 + R_2}$$",
+      "Semakin besar rasio $\\frac{R_2}{R_1 + R_2}$, semakin tinggi tegangan yang terbaca pada kaki tengah (wiper) atau titik pertemuan sensor.",
+    ]);
+  }
+
+  if (q.includes("rumus") && (q.includes("pwm") || q.includes("adc"))) {
+    return finalizeReply([
+      "Untuk **PWM** (`analogWrite(pin, nilai)` dengan rentang 0–255), rasio *duty cycle* dan tegangan rata-ratanya adalah:",
+      "$$\\text{Duty Cycle} = \\frac{\\text{nilai}}{255} \\times 100\\%$$",
+      "$$V_{\\text{rata}} = V_{\\text{logika}} \\cdot \\frac{\\text{nilai}}{255}$$",
+      "Sedangkan pembacaan **ADC** mengubah tegangan analog menjadi angka digital (Arduino Uno 10-bit: 0–1023, ESP32 12-bit: 0–4095).",
+    ]);
+  }
+
+  if (q.includes("ohm") || q.includes("resistor") || q.includes("hambatan") || q.includes("gosong") || q.includes("panas") || q.includes("rumus")) {
+    return finalizeReply([
+      "Berdasarkan prinsip **Hukum Ohm**, arus pada rangkaian seri LED dihitung dengan rumus:",
+      "$$I = \\frac{V_{\\text{sumber}} - V_{\\text{LED}}}{R}$$",
+      "Untuk LED merah ($V_{\\text{LED}} \\approx 2\\,\\text{V}$) pada sumber $5\\,\\text{V}$ dan target arus aman $15\\,\\text{mA} = 0{,}015\\,\\text{A}$:",
+      "$$R = \\frac{5\\,\\text{V} - 2\\,\\text{V}}{0{,}015\\,\\text{A}} = 200\\,\\Omega$$",
+      "Jadi nilai standar terdekat yang aman dipakai adalah **220 Ω** atau **330 Ω** (untuk GPIO ESP32 3,3 V cukup **100–220 Ω**).",
       firstLedState
         ? `Saat ini LED pertamamu terukur **${firstLedState.currentMa.toFixed(1)} mA**. Menurutmu, apakah nilai resistornya perlu diperbesar atau diperkecil?`
         : "Coba pasang resistor secara seri sebelum atau sesudah LED, lalu cek perubahan arusnya di panel properti!",
@@ -352,7 +413,8 @@ export function buildCircuitTelemetrySummary(
   project: CircuitProject,
   simulation: SimulationResult,
   activeQuest: QuestDefinition | null,
-  validationResult: QuestValidationResult | null
+  validationResult: QuestValidationResult | null,
+  mcuContext?: OfflineMcuContext | null
 ): Record<string, unknown> {
   return {
     mode: activeQuest ? "quest" : "free-lab",
@@ -408,6 +470,16 @@ export function buildCircuitTelemetrySummary(
           passed: validationResult.passed,
           scorePercent: validationResult.scorePercent,
           checks: validationResult.checks,
+        }
+      : null,
+    mcuCodeSummary: mcuContext
+      ? {
+          board: mcuContext.board,
+          hasCode: Boolean(mcuContext.code.trim()),
+          errorCount: (mcuContext.diagnostics ?? []).filter(
+            (d) => d.severity === "error"
+          ).length,
+          diagnostics: (mcuContext.diagnostics ?? []).slice(0, 5),
         }
       : null,
   };

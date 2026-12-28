@@ -231,7 +231,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     name: "Dioda 1N4007",
     shortName: "1N4007",
     category: "active-ic",
-    chapter: "Bab 2",
+    chapter: "Bab 3",
     description:
       "Dioda penyearah silikon (Vf ~ 0.7V). Mengalirkan arus satu arah A → K.",
     width: 96,
@@ -247,7 +247,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     name: "Transistor NPN 2N2222",
     shortName: "2N2222",
     category: "active-ic",
-    chapter: "Bab 2",
+    chapter: "Bab 3",
     description:
       "Transistor saklar NPN (E-B-C). Arus kecil di Basis mengendalikan Kolektor-Emitor.",
     width: 64,
@@ -408,7 +408,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     name: "Arduino Uno R3",
     shortName: "UNO R3",
     category: "microcontroller",
-    chapter: "Bab 2",
+    chapter: "Bab 4",
     description:
       "Papan mikrokontroler ATmega328P (5V) dengan GPIO digital, PWM D9~, output 5V/3.3V, dan ADC A0–A3.",
     width: 240,
@@ -454,7 +454,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     name: "ESP32 DevKit V1",
     shortName: "ESP32",
     category: "microcontroller",
-    chapter: "Bab 2",
+    chapter: "Bab 4",
     description:
       "Mikrokontroler Wi-Fi/BLE 3.3V dual-core dengan GPIO D2–D34, PWM D18~, dan rel 3V3 / 5V.",
     width: 208,
@@ -505,7 +505,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     name: "Motor Servo SG90",
     shortName: "Servo SG90",
     category: "io",
-    chapter: "Bab 2",
+    chapter: "Bab 4",
     description:
       "Aktuator motor servo mikro 0°–180° dengan lengan berputar. Hubungkan +5V, GND, dan SIG (PWM).",
     width: 96,
@@ -524,7 +524,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     name: "LED RGB 5mm",
     shortName: "LED RGB",
     category: "io",
-    chapter: "Bab 1",
+    chapter: "Bab 4",
     description:
       "LED 4-kaki Common Cathode (R, GND, G, B). Campurkan arus Merah, Hijau, Biru melalui resistor.",
     width: 80,
@@ -542,7 +542,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     name: "Sensor Cahaya (LDR)",
     shortName: "LDR",
     category: "passive",
-    chapter: "Bab 1",
+    chapter: "Bab 4",
     description:
       "Fotoresistor yang hambatannya turun saat terkena cahaya terang (500 Ω) dan naik saat gelap (100 kΩ).",
     width: 64,
@@ -616,7 +616,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentDefinition> = {
     name: "Sensor Ultrasonik HC-SR04",
     shortName: "HC-SR04",
     category: "io",
-    chapter: "Bab 2",
+    chapter: "Bab 4",
     description:
       "Sensor pengukur jarak ultrasonik (2–400 cm) dengan output sinyal ECHO proporsional.",
     width: 80,

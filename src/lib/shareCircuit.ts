@@ -2,6 +2,7 @@ import { COMPONENT_CATALOG } from "@/data/componentCatalog";
 import type {
   CanvasNote,
   CircuitProject,
+  McuCodeMap,
   NoteColor,
   PlacedComponent,
   Wire,
@@ -10,6 +11,20 @@ import type {
 export const SHARE_HASH_PREFIX = "#circuit=v1.";
 
 const VALID_NOTE_COLORS = new Set<NoteColor>(["yellow", "blue", "green", "red"]);
+const MAX_SHARED_CODE_LENGTH = 24000;
+
+export function sanitizeMcuCodes(raw: unknown): McuCodeMap | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const cleaned: McuCodeMap = {};
+  for (const board of ["arduino-uno", "esp32-devkit"] as const) {
+    const code = obj[board];
+    if (typeof code === "string" && code.trim().length > 0) {
+      cleaned[board] = code.slice(0, MAX_SHARED_CODE_LENGTH);
+    }
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
 
 interface SharePayloadV1 {
   v: 1;
@@ -17,6 +32,7 @@ interface SharePayloadV1 {
   c: PlacedComponent[];
   w: Wire[];
   nt?: CanvasNote[];
+  mc?: McuCodeMap;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -192,6 +208,10 @@ export function encodeCircuitToHash(project: CircuitProject): string {
       text: note.text.slice(0, 240),
     }));
   }
+  const mcuCodes = sanitizeMcuCodes(project.mcuCodes);
+  if (mcuCodes) {
+    payload.mc = mcuCodes;
+  }
   const json = JSON.stringify(payload);
   const bytes = new TextEncoder().encode(json);
   return `${SHARE_HASH_PREFIX}${bytesToBase64Url(bytes)}`;
@@ -229,6 +249,7 @@ export function decodeCircuitFromHash(hash: string): CircuitProject | null {
       typeof parsed.n === "string" && parsed.n.trim()
         ? parsed.n.trim().slice(0, 80)
         : "Rangkaian Berbagi";
+    const mcuCodes = sanitizeMcuCodes(parsed.mc);
 
     return {
       id: `shared-${Date.now().toString(36)}`,
@@ -237,6 +258,7 @@ export function decodeCircuitFromHash(hash: string): CircuitProject | null {
       components: parsed.c,
       wires: parsed.w,
       ...(notes && notes.length > 0 ? { notes } : {}),
+      ...(mcuCodes ? { mcuCodes } : {}),
       updatedAt: Date.now(),
       version: 1,
     };

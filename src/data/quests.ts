@@ -241,6 +241,44 @@ function createEsp32Workbench(
   };
 }
 
+const STARTER_CODE_Q4_1_UNO = `// Misi 4.1: Kontrol LED GPIO Arduino Uno R3
+// Tugas: Atur pin LED sebagai OUTPUT, lalu nyalakan/kedipkan LED!
+void setup() {
+  // Contoh: pinMode(13, OUTPUT);
+}
+
+void loop() {
+  // Contoh: digitalWrite(13, HIGH); delay(500);
+}`;
+
+const STARTER_CODE_Q4_2_UNO = `// Misi 4.2: Kendali Sudut Servo SG90 via PWM D9~
+// Tugas: Gerakkan Servo di pin D9~ memakai Servo.h (.attach & .write) atau analogWrite(9, nilai)
+#include <Servo.h>
+
+Servo servoSaya;
+
+void setup() {
+  // Contoh: servoSaya.attach(9);
+}
+
+void loop() {
+  // Contoh: servoSaya.write(36); delay(1000); servoSaya.write(144); delay(1000);
+}`;
+
+const STARTER_CODE_Q4_3_ESP32 = `// Misi 4.3: Sensor Cahaya LDR & LED RGB ESP32
+// Tugas: Baca sensor LDR lewat analogRead(32/33/34), lalu kendalikan LED RGB lewat GPIO!
+void setup() {
+  // Contoh:
+  // Serial.begin(115200);
+  // pinMode(2, OUTPUT);
+}
+
+void loop() {
+  // Contoh:
+  // int cahaya = analogRead(32);
+  // digitalWrite(2, cahaya < 2000 ? HIGH : LOW);
+}`;
+
 export const QUESTS: QuestDefinition[] = [
   {
     id: "q1-1-led-aman",
@@ -782,26 +820,35 @@ export const QUESTS: QuestDefinition[] = [
         actionHint: "Tarik kabel dari pin D13 (atau pin D3–D12) Arduino ke Resistor → LED → GND Arduino.",
       },
       {
+        id: "write-code",
+        title: "Lengkapi Kode LED di Code Editor (.INO)",
+        actionHint: "Buka Code Editor, atur pinMode(..., OUTPUT) dan nyalakan LED dengan digitalWrite(...).",
+      },
+      {
         id: "verify",
-        title: "Uji Output GPIO Arduino",
-        actionHint: "Klik Uji Rangkaian untuk memverifikasi LED menyala saat GPIO HIGH dan padam saat LOW.",
+        title: "Uji Rangkaian & Kode Arduino",
+        actionHint: "Klik Uji Rangkaian untuk memverifikasi rangkaian LED & validitas kode Arduino.",
       },
     ],
     objectives: [
       "Pasang Resistor pembatas arus (≥ 100 Ω) seri dengan LED 5mm.",
       "Hubungkan output GPIO Arduino Uno R3 (mis. D13) ke rangkaian LED dan kembalikan Katoda ke GND.",
       "LED menyala aman (3–25 mA) saat pin HIGH dan padam saat pin LOW.",
+      "Tulis kode Arduino valid di Code Editor yang mengatur pinMode(..., OUTPUT) dan digitalWrite(...).",
     ],
     concepts: ["Arduino Uno R3", "GPIO Digital Output", "Hukum Ohm"],
     recommendedComponents: ["resistor", "led"],
     validatorType: "q4-1-arduino-led",
-    createStarterProject: () =>
-      createArduinoWorkbench(
+    starterMcuCode: { "arduino-uno": STARTER_CODE_Q4_1_UNO },
+    createStarterProject: () => ({
+      ...createArduinoWorkbench(
         "quest-q4-1-arduino-led",
         "Quest 4.1: Kontrol LED GPIO Arduino Uno R3",
         "Kendalikan LED 5mm melalui pin digital output Arduino Uno R3 dengan resistor pembatas aman.",
         false
       ),
+      mcuCodes: { "arduino-uno": STARTER_CODE_Q4_1_UNO },
+    }),
   },
   {
     id: "q4-2-arduino-servo-pwm",
@@ -825,26 +872,35 @@ export const QUESTS: QuestDefinition[] = [
         actionHint: "Tarik kabel sinyal dari pin D9~ Arduino Uno R3 ke pin SIG (oranye) Servo SG90.",
       },
       {
+        id: "write-code",
+        title: "Lengkapi Kode Servo/PWM di Code Editor (.INO)",
+        actionHint: "Buka Code Editor lalu lengkapi perintah servoSaya.attach(9) & servoSaya.write(...) atau analogWrite(9, ...).",
+      },
+      {
         id: "verify",
-        title: "Uji Gerak Sudut PWM Servo",
-        actionHint: "Klik Uji Rangkaian untuk menguji pergerakan Servo pada PWM rendah (20%) dan tinggi (80%).",
+        title: "Uji Gerak Sudut PWM & Kode Servo",
+        actionHint: "Klik Uji Rangkaian untuk menguji pergerakan Servo (PWM 20% & 80%) serta validitas kode.",
       },
     ],
     objectives: [
       "Hubungkan pin +5V dan GND Arduino Uno R3 ke Servo SG90.",
       "Hubungkan pin PWM D9~ Arduino ke pin SIG Servo SG90.",
       "Pada PWM 20% Servo mengarah ~36° dan pada PWM 80% bergerak ke ~144°.",
+      "Tulis kode Arduino valid di Code Editor yang mengendalikan Servo (.write / analogWrite).",
     ],
     concepts: ["Sinyal PWM", "Motor Servo SG90", "Catu Daya 5V"],
     recommendedComponents: ["arduino-uno", "servo-sg90"],
     validatorType: "q4-2-arduino-servo-pwm",
-    createStarterProject: () =>
-      createArduinoWorkbench(
+    starterMcuCode: { "arduino-uno": STARTER_CODE_Q4_2_UNO },
+    createStarterProject: () => ({
+      ...createArduinoWorkbench(
         "quest-q4-2-arduino-servo-pwm",
         "Quest 4.2: Kendali Sudut Servo SG90 PWM",
         "Hubungkan Servo SG90 ke +5V, GND, dan pin PWM D9~ Arduino Uno R3.",
         true
       ),
+      mcuCodes: { "arduino-uno": STARTER_CODE_Q4_2_UNO },
+    }),
   },
   {
     id: "q4-3-esp32-ldr-rgb",
@@ -873,25 +929,34 @@ export const QUESTS: QuestDefinition[] = [
         actionHint: "Sambungkan pin D2 (atau GPIO lain) → R 220Ω → kanal R/G/B LED RGB dan GND ke rel negatif.",
       },
       {
+        id: "write-code",
+        title: "Lengkapi Kode LDR & RGB di Code Editor (.INO)",
+        actionHint: "Buka Code Editor (board ESP32), baca sensor pakai analogRead(32/33/34) dan kendalikan LED RGB lewat digitalWrite/analogWrite/ledcWrite.",
+      },
+      {
         id: "verify",
-        title: "Uji Pembacaan Sensor & RGB",
-        actionHint: "Klik Uji Rangkaian untuk menguji perubahan tegangan LDR Gelap vs Terang & nyala RGB.",
+        title: "Uji Pembacaan Sensor, RGB & Kode",
+        actionHint: "Klik Uji Rangkaian untuk menguji perubahan tegangan LDR, nyala RGB, dan validitas kode ESP32.",
       },
     ],
     objectives: [
       "Pembagi tegangan LDR menghasilkan perubahan tegangan ≥ 1.2V di pin ADC ESP32 (D32/D33/D34) saat Gelap vs Terang.",
       "LED RGB menyala aman melalui resistor pembatas saat GPIO ESP32 bernilai HIGH.",
       "LED RGB padam sepenuhnya saat GPIO pengendalinya bernilai LOW.",
+      "Tulis kode ESP32 valid di Code Editor yang membaca analogRead() dan mengendalikan output GPIO/PWM.",
     ],
     concepts: ["ESP32 DevKit 3.3V", "Input Analog ADC", "Sensor LDR", "LED RGB"],
     recommendedComponents: ["resistor", "ldr", "rgb-led"],
     validatorType: "q4-3-esp32-ldr-rgb",
-    createStarterProject: () =>
-      createEsp32Workbench(
+    starterMcuCode: { "esp32-devkit": STARTER_CODE_Q4_3_ESP32 },
+    createStarterProject: () => ({
+      ...createEsp32Workbench(
         "quest-q4-3-esp32-ldr-rgb",
         "Quest 4.3: Sensor Cahaya LDR & LED RGB ESP32",
         "Rangkai pembagi tegangan LDR ke ADC ESP32 dan kontrol LED RGB melalui GPIO 3.3V.",
       ),
+      mcuCodes: { "esp32-devkit": STARTER_CODE_Q4_3_ESP32 },
+    }),
   },
 ];
 

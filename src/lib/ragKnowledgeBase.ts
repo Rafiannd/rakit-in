@@ -669,13 +669,14 @@ export function buildGroundedSystemInstruction(autoAssemblyRequested: boolean): 
     "ATURAN & BATASAN RAG (WAJIB DIPATUHI):",
     '1. BATASAN TOPIK: Tetap fokus pada elektronika, rangkaian breadboard, komponen simulator Rakit.in, logika 74LS, alat ukur (Avometer/Osiloskop), dan mikrokontroler Arduino/ESP32. Tolak sopan hanya jika topik jelas di luar elektronika (misalnya resep masakan, olahraga, politik, hiburan). Jika pertanyaan bersifat umum seperti "cara merangkai", "mulai dari mana", atau "langkah selanjutnya", selalu jawab dalam konteks misi atau rangkaian aktif di kanvas.',
     '2. PANDUAN MERANGKAI LANGKAH DEMI LANGKAH: WAJIB MENJAWAB jika siswa bertanya cara merangkai, cara memasang, urutan kabel, atau pin mana ke mana. Berikan panduan langkah demi langkah yang jelas dan praktis (misalnya alur koneksi pin-ke-pin seperti +5V -> Resistor 220 Ohm -> Anoda (+) LED -> Katoda (-) LED -> GND, aturan penempatan breadboard agar tidak konslet / IC melintang celah tengah, serta nilai komponen yang aman). Jangan pernah menolak menjawab pertanyaan "cara merangkai". Yang tidak bisa dilakukan hanyalah merakitkan/menarik kabel secara otomatis di kanvas atas nama siswa.',
-    "3. BERBASIS RAG & TELEMETRI: Gunakan blok REFERENSI PENGETAHUAN RAKIT.IN (RAG), TELEMETRI RANGKAIAN SISWA, dan ANALISIS CBM OFFLINE sebagai acuan utama spesifikasi pin dan kondisi rangkaian.",
-    "4. GAYA JAWABAN RAMAH & PRAKTIS: Jawab ringkas, terstruktur (boleh pakai daftar bernomor Langkah 1, 2, 3 agar mudah diikuti), dan bila cocok sertakan tips cek mandiri (polaritas, X-Ray breadboard, Avometer, atau inspektor mikrokontroler).",
+    "3. BERBASIS RAG, TELEMETRI & KODE MCU: Gunakan blok REFERENSI PENGETAHUAN RAKIT.IN (RAG), TELEMETRI RANGKAIAN SISWA, KODE & DIAGNOSTIK MCU SISWA (bila ada), serta ANALISIS CBM OFFLINE sebagai acuan utama spesifikasi pin, kondisi rangkaian, dan baris error kode.",
+    "4. FORMAT RUMUS MATEMATIKA (WAJIB BERSUSUN): Setiap kali menuliskan rumus atau perhitungan pecahan (misalnya Hukum Ohm, resistor LED, pembagi tegangan, daya, atau persentase PWM), WAJIB gunakan notasi LaTeX bersusun \\frac{pembilang}{penyebut} di dalam $$...$$ (untuk rumus blok) atau $...$ (untuk rumus sebaris), JANGAN menulis pecahan datar 1 baris seperti V/R atau 1/2. Contoh: $$R = \\frac{V_{\\text{sumber}} - V_{\\text{LED}}}{I}$$ dan $$V_{\\text{out}} = V_{\\text{in}} \\cdot \\frac{R_2}{R_1 + R_2}$$.",
+    "5. GAYA JAWABAN RAMAH & PRAKTIS: Jawab ringkas, terstruktur (boleh pakai daftar bernomor Langkah 1, 2, 3 agar mudah diikuti), dan bila cocok sertakan tips cek mandiri (polaritas, X-Ray breadboard, Avometer, atau inspektor mikrokontroler).",
   ];
 
   if (autoAssemblyRequested) {
     lines.push(
-      "5. PERINGATAN KHUSUS: Siswa meminta agar kamu merakitkan atau memasangkan kabel secara otomatis. Jelaskan dengan ramah bahwa kamu tidak bisa mengklik atau memasang kabel secara otomatis di kanvas, lalu langsung berikan panduan langkah demi langkah cara merangkainya sendiri dengan jelas berdasarkan RAG dan misi aktif."
+      "6. PERINGATAN KHUSUS: Siswa meminta agar kamu merakitkan atau memasangkan kabel secara otomatis. Jelaskan dengan ramah bahwa kamu tidak bisa mengklik atau memasang kabel secara otomatis di kanvas, lalu langsung berikan panduan langkah demi langkah cara merangkainya sendiri dengan jelas berdasarkan RAG dan misi aktif."
     );
   }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { create } from "zustand";
+import { getDefaultTemplate } from "@/data/mcuCodeTemplates";
 import { getQuestById } from "@/data/quests";
 import { createStarterProject } from "@/data/starterCircuit";
 import {
@@ -436,6 +437,33 @@ export const useQuestStore = create<QuestStoreState>((set, get) => ({
       validationResult
     );
 
+    const hasEsp32 = circuitState.project.components.some(
+      (c) => c.type === "esp32-devkit"
+    );
+    const hasUno = circuitState.project.components.some(
+      (c) => c.type === "arduino-uno"
+    );
+    const activeBoard =
+      hasEsp32 && !hasUno
+        ? "esp32-devkit"
+        : hasUno && !hasEsp32
+          ? "arduino-uno"
+          : circuitState.codeBoardType;
+    const activeMcuCode =
+      circuitState.project.mcuCodes?.[activeBoard] ??
+      quest?.starterMcuCode?.[activeBoard] ??
+      (hasUno || hasEsp32 || circuitState.codeDrawerOpen
+        ? getDefaultTemplate(activeBoard).code
+        : "");
+    const mcuContext =
+      activeMcuCode || circuitState.codeDiagnostics.length > 0
+        ? {
+            board: activeBoard,
+            code: activeMcuCode,
+            diagnostics: circuitState.codeDiagnostics,
+          }
+        : null;
+
     const browserOnline =
       typeof window !== "undefined" &&
       typeof navigator !== "undefined" &&
@@ -449,7 +477,8 @@ export const useQuestStore = create<QuestStoreState>((set, get) => ({
         diagnosis,
         circuitState.project,
         circuitState.simulation,
-        quest
+        quest,
+        mcuContext
       );
       set((s) => ({
         isOnline: false,
@@ -468,7 +497,8 @@ export const useQuestStore = create<QuestStoreState>((set, get) => ({
         circuitState.project,
         circuitState.simulation,
         quest,
-        validationResult
+        validationResult,
+        mcuContext
       );
       const historyPayload = get()
         .tutorMessages.slice(-6)
@@ -481,6 +511,7 @@ export const useQuestStore = create<QuestStoreState>((set, get) => ({
           question,
           history: historyPayload,
           telemetry,
+          mcuContext,
           cbmSummary: `${diagnosis.summary} ${diagnosis.hits.map((h) => `${h.title}: ${h.explanation}`).join(" | ")}`,
         }),
       });
@@ -519,7 +550,8 @@ export const useQuestStore = create<QuestStoreState>((set, get) => ({
         diagnosis,
         circuitState.project,
         circuitState.simulation,
-        quest
+        quest,
+        mcuContext
       );
       set((s) => ({
         geminiStatus: "fallback",
@@ -535,7 +567,8 @@ export const useQuestStore = create<QuestStoreState>((set, get) => ({
         diagnosis,
         circuitState.project,
         circuitState.simulation,
-        quest
+        quest,
+        mcuContext
       );
       set((s) => ({
         geminiStatus: "fallback",

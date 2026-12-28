@@ -57,7 +57,7 @@ export interface ComponentDefinition {
   name: string;
   shortName: string;
   category: ComponentCategory;
-  chapter: "Bab 1" | "Bab 2" | "Dasar" | "Alat";
+  chapter: "Bab 1" | "Bab 2" | "Bab 3" | "Bab 4" | "Dasar" | "Alat";
   description: string;
   width: number;
   height: number;
@@ -147,6 +147,8 @@ export interface CanvasNote {
   color: NoteColor;
 }
 
+export type McuCodeMap = Partial<Record<"arduino-uno" | "esp32-devkit", string>>;
+
 export interface CircuitProject {
   id: string;
   name: string;
@@ -154,6 +156,8 @@ export interface CircuitProject {
   components: PlacedComponent[];
   wires: Wire[];
   notes?: CanvasNote[];
+  /** Per-project Arduino/ESP32 sketch source code bound to this circuit */
+  mcuCodes?: McuCodeMap;
   updatedAt: number;
   version: 1;
 }

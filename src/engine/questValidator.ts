@@ -1,4 +1,5 @@
-import { MCU_BOARD_SPECS } from "@/engine/mcuBoardSpec";
+import { MCU_BOARD_SPECS, type McuBoardType } from "@/engine/mcuBoardSpec";
+import { verifySketch } from "@/engine/mcuCodeEngine";
 import { simulateCircuit } from "@/engine/simulateCircuit";
 import { isBreadboardType } from "@/lib/breadboardMath";
 import { getComponentBreadboardPinMatches } from "@/lib/breadboardSeating";
@@ -813,6 +814,72 @@ export function validateQuestCircuit(
   }
 }
 
+function stripCppComments(code: string): string {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+}
+
+function validateMissionSketch(
+  board: McuBoardType,
+  rawCode: string | undefined,
+  opts: {
+    label: string;
+    requiredGroups: Array<{ patterns: RegExp[]; missingHint: string }>;
+  }
+): TestbenchCheckResult {
+  const code = (rawCode ?? "").trim();
+  const boardLabel =
+    board === "esp32-devkit" ? "ESP32 DevKit V1" : "Arduino Uno R3";
+
+  if (!code) {
+    return {
+      id: "mcu-code",
+      label: opts.label,
+      passed: false,
+      detail: `Kode ${boardLabel} masih kosong. Buka Code Editor (.INO), lengkapi sketch misi, lalu uji lagi.`,
+    };
+  }
+
+  const verify = verifySketch(code, board);
+  if (!verify.ok) {
+    const firstErr = verify.errors[0];
+    return {
+      id: "mcu-code",
+      label: opts.label,
+      passed: false,
+      detail: firstErr
+        ? `Kode ${boardLabel} masih memiliki error di Baris ${firstErr.line}: ${firstErr.message}`
+        : `Kode ${boardLabel} belum lolos verifikasi sintaks/pin.`,
+    };
+  }
+
+  const uncommented = stripCppComments(code);
+  const missingHints: string[] = [];
+  for (const group of opts.requiredGroups) {
+    const ok = group.patterns.some((rx) => rx.test(uncommented));
+    if (!ok) {
+      missingHints.push(group.missingHint);
+    }
+  }
+
+  if (missingHints.length > 0) {
+    return {
+      id: "mcu-code",
+      label: opts.label,
+      passed: false,
+      detail: `Lengkapi kode di Code Editor (.INO): ${missingHints.join(" ")}`,
+    };
+  }
+
+  return {
+    id: "mcu-code",
+    label: opts.label,
+    passed: true,
+    detail: `Kode ${boardLabel} lolos verifikasi sintaks & memanggil fungsi inti misi.`,
+  };
+}
+
 function validateArduinoLed(
   project: CircuitProject,
   avometerMode: AvometerMode
@@ -916,6 +983,19 @@ function validateArduinoLed(
             ? `LED padam sempurna saat pin ${matchedPin} diatur ke LOW.`
             : "LED masih menyala — pastikan Anoda terhubung ke GPIO (bukan 5V tetap).",
     },
+    validateMissionSketch("arduino-uno", project.mcuCodes?.["arduino-uno"], {
+      label: "Kode Arduino valid & mengendalikan output LED (pinMode + digitalWrite/analogWrite)",
+      requiredGroups: [
+        {
+          patterns: [/\bpinMode\s*\(/],
+          missingHint: "Tambahkan pinMode(pin, OUTPUT) di setup().",
+        },
+        {
+          patterns: [/\bdigitalWrite\s*\(/, /\banalogWrite\s*\(/],
+          missingHint: "Tambahkan digitalWrite(pin, HIGH/LOW) untuk menyalakan LED.",
+        },
+      ],
+    }),
   ];
 
   return {
@@ -1012,6 +1092,16 @@ function validateArduinoServoPwm(
         ? `Sudut pada PWM 80%: ${servoHigh.angle}° (SIG ${servoHigh.signalVoltage.toFixed(2)}V).`
         : "Sambungkan pin D9~ Arduino ke pin SIG Servo SG90.",
     },
+    validateMissionSketch("arduino-uno", project.mcuCodes?.["arduino-uno"], {
+      label: "Kode Arduino valid & menggerakkan Servo (Servo.write atau analogWrite)",
+      requiredGroups: [
+        {
+          patterns: [/\.\s*write\s*\(/, /\banalogWrite\s*\(/],
+          missingHint:
+            "Tambahkan perintah servoSaya.write(sudut) (dengan .attach(9)) atau analogWrite(9, nilai).",
+        },
+      ],
+    }),
   ];
 
   return {
@@ -1164,6 +1254,20 @@ function validateEsp32LdrRgb(
           ? `LED RGB padam sempurna saat ${matchedRgbPin} LOW.`
           : "LED RGB masih menyala saat GPIO LOW — cek jalur kabel RGB.",
     },
+    validateMissionSketch("esp32-devkit", project.mcuCodes?.["esp32-devkit"], {
+      label: "Kode ESP32 valid & membaca LDR (analogRead) serta mengendalikan LED RGB",
+      requiredGroups: [
+        {
+          patterns: [/\banalogRead\s*\(/],
+          missingHint: "Tambahkan analogRead(32/33/34) untuk membaca sensor LDR.",
+        },
+        {
+          patterns: [/\bdigitalWrite\s*\(/, /\banalogWrite\s*\(/, /\bledcWrite\s*\(/],
+          missingHint:
+            "Tambahkan digitalWrite/analogWrite/ledcWrite untuk mengendalikan LED RGB.",
+        },
+      ],
+    }),
   ];
 
   return {

@@ -1,4 +1,9 @@
-import type { CircuitProject, ComponentType, SafetyDiagnostic } from "@/types/circuit";
+import type {
+  CircuitProject,
+  ComponentType,
+  McuCodeMap,
+  SafetyDiagnostic,
+} from "@/types/circuit";
 
 export type AppMode = "campaign" | "quest" | "free-lab";
 
@@ -53,6 +58,8 @@ export interface QuestDefinition {
   concepts: string[];
   recommendedComponents: ComponentType[];
   validatorType: QuestValidatorType;
+  /** Optional starter skeleton sketch for microcontroller quests (Bab 4) */
+  starterMcuCode?: McuCodeMap;
   createStarterProject: () => CircuitProject;
 }
 

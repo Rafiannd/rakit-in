@@ -22,24 +22,51 @@ import {
   TACTILE_HOVER,
   TACTILE_TAP,
 } from "@/lib/motion";
+import {
+  parseTutorMathSegments,
+  renderLatexToHtml,
+} from "@/lib/tutorMath";
 import { useIsClient } from "@/lib/useIsClient";
 import { useCircuitStore } from "@/store/useCircuitStore";
 import { useQuestStore } from "@/store/useQuestStore";
+import type { QuestDefinition } from "@/types/quest";
 
-const QUICK_PROMPTS = [
-  "LED mati?",
-  "Hitung R 5V",
-  "Pin IC 74LS",
-];
+export function getQuickPromptsForContext(
+  activeQuest: QuestDefinition | null,
+  hasMcuOnCanvas: boolean,
+  hasCodeErrors: boolean
+): string[] {
+  if (hasCodeErrors) {
+    return ["Kenapa kode error?", "Cek pin MCU", "Langkah lanjut"];
+  }
+  if (activeQuest) {
+    switch (activeQuest.chapterId) {
+      case "bab-1":
+        return ["LED mati?", "Rumus resistor LED", "Cara ukur Avometer"];
+      case "bab-2":
+        return ["Pin IC 74LS", "Kenapa pull-down?", "Cek output logika"];
+      case "bab-3":
+        return ["Arah Dioda 1N4007?", "Kaki E-B-C 2N2222", "Rumus resistor basis"];
+      case "bab-4":
+        return ["Cek kode & pin", "Rumus PWM / ADC", "Kenapa tidak merespons?"];
+      default:
+        break;
+    }
+  }
+  if (hasMcuOnCanvas) {
+    return ["Cek kode & pin", "Rumus PWM / ADC", "Rumus resistor LED"];
+  }
+  return ["LED mati?", "Rumus resistor LED", "Cara ukur Avometer"];
+}
 
-function renderFormattedText(text: string): React.ReactNode {
+function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode {
   // Safely render **bold**, *italic*, and `inline code` without dangerouslySetInnerHTML
   const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
   const lines = text.split("\n");
   return lines.map((line, lineIdx) => {
     const parts = line.split(tokenRegex);
     return (
-      <React.Fragment key={lineIdx}>
+      <React.Fragment key={`${keyPrefix}-l-${lineIdx}`}>
         {parts.map((part, pIdx) => {
           if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
             return (
@@ -73,6 +100,41 @@ function renderFormattedText(text: string): React.ReactNode {
   });
 }
 
+function renderFormattedText(text: string): React.ReactNode {
+  const segments = parseTutorMathSegments(text);
+  return segments.map((seg, idx) => {
+    if (seg.type === "math-block") {
+      return (
+        <div
+          key={`mb-${idx}`}
+          data-tutor-math="block"
+          className="my-2 overflow-x-auto rounded-xl border border-[#DADCE0]/70 bg-[#F8FAFD] px-3 py-2 text-center dark:border-[#3C4043]/70 dark:bg-[#181A1D]"
+          dangerouslySetInnerHTML={{
+            __html: renderLatexToHtml(seg.content, true),
+          }}
+        />
+      );
+    }
+    if (seg.type === "math-inline") {
+      return (
+        <span
+          key={`mi-${idx}`}
+          data-tutor-math="inline"
+          className="inline-block align-middle"
+          dangerouslySetInnerHTML={{
+            __html: renderLatexToHtml(seg.content, false),
+          }}
+        />
+      );
+    }
+    return (
+      <React.Fragment key={`t-${idx}`}>
+        {renderInlineMarkdown(seg.content, `t-${idx}`)}
+      </React.Fragment>
+    );
+  });
+}
+
 export function AiTutorDrawer() {
   const mounted = useIsClient();
   const [input, setInput] = useState("");
@@ -85,6 +147,7 @@ export function AiTutorDrawer() {
   const isMobileViewport = useCircuitStore((s) => s.isMobileViewport);
   const project = useCircuitStore((s) => s.project);
   const simulation = useCircuitStore((s) => s.simulation);
+  const codeDiagnostics = useCircuitStore((s) => s.codeDiagnostics);
   const [isResizing, setIsResizing] = useState(false);
 
   const activeQuestId = useQuestStore((s) => s.activeQuestId);
@@ -99,6 +162,15 @@ export function AiTutorDrawer() {
   const clearTutorMessages = useQuestStore((s) => s.clearTutorMessages);
 
   const activeQuest = getQuestById(activeQuestId) ?? null;
+  const hasMcuOnCanvas = project.components.some(
+    (c) => c.type === "arduino-uno" || c.type === "esp32-devkit"
+  );
+  const hasCodeErrors = codeDiagnostics.some((d) => d.severity === "error");
+  const quickPrompts = useMemo(
+    () =>
+      getQuickPromptsForContext(activeQuest, hasMcuOnCanvas, hasCodeErrors),
+    [activeQuest, hasMcuOnCanvas, hasCodeErrors]
+  );
 
   const cbmDiagnosis = useMemo(
     () =>
@@ -346,7 +418,7 @@ export function AiTutorDrawer() {
       <div className="space-y-2 border-t border-[#DADCE0] p-3 dark:border-[#3C4043]">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-1">
-            {QUICK_PROMPTS.map((qp) => (
+            {quickPrompts.map((qp) => (
               <motion.button
                 key={qp}
                 type="button"

@@ -94,16 +94,26 @@ interface HistorySnapshot {
   components: PlacedComponent[];
   wires: Wire[];
   notes: CanvasNote[];
+  mcuCodes?: CircuitProject["mcuCodes"];
 }
 
-function cloneSnapshot(project: CircuitProject): HistorySnapshot {
+export function cloneComponentProps(
+  props: ComponentProperties
+): ComponentProperties {
+  if (typeof structuredClone === "function") {
+    return structuredClone(props);
+  }
+  return JSON.parse(JSON.stringify(props)) as ComponentProperties;
+}
+
+export function cloneSnapshot(project: CircuitProject): HistorySnapshot {
   return {
     id: project.id,
     name: project.name,
     description: project.description,
     components: project.components.map((c) => ({
       ...c,
-      props: { ...c.props },
+      props: cloneComponentProps(c.props),
     })),
     wires: project.wires.map((w) => ({
       ...w,
@@ -111,6 +121,7 @@ function cloneSnapshot(project: CircuitProject): HistorySnapshot {
       to: { ...w.to },
     })),
     notes: (project.notes ?? []).map((n) => ({ ...n })),
+    ...(project.mcuCodes ? { mcuCodes: { ...project.mcuCodes } } : {}),
   };
 }
 
@@ -158,6 +169,11 @@ interface CircuitStoreState {
   codeTargetMcuId: string | null;
   codeBoardType: "arduino-uno" | "esp32-devkit";
   codeRunning: boolean;
+  codeDiagnostics: Array<{
+    line: number;
+    message: string;
+    severity: "error" | "warning" | "info";
+  }>;
   bottomDockOpen: boolean;
   avometerOpen: boolean;
   oscilloscopeOpen: boolean;
@@ -283,6 +299,17 @@ interface CircuitStoreState {
   setCodeDrawerWidth: (width: number) => void;
   setCodeBoardType: (board: "arduino-uno" | "esp32-devkit") => void;
   setCodeRunning: (running: boolean) => void;
+  setCodeDiagnostics: (
+    diagnostics: Array<{
+      line: number;
+      message: string;
+      severity: "error" | "warning" | "info";
+    }>
+  ) => void;
+  setProjectMcuCode: (
+    board: "arduino-uno" | "esp32-devkit",
+    code: string
+  ) => void;
   toggleBottomDock: () => void;
   toggleAvometerOpen: () => void;
   toggleOscilloscopeOpen: () => void;
@@ -369,6 +396,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     codeTargetMcuId: null,
     codeBoardType: "arduino-uno",
     codeRunning: false,
+    codeDiagnostics: [],
     bottomDockOpen: true,
     avometerOpen: true,
     oscilloscopeOpen: true,
@@ -731,9 +759,17 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         id: previous.id,
         name: previous.name,
         description: previous.description,
-        components: previous.components,
-        wires: previous.wires,
-        notes: previous.notes,
+        components: previous.components.map((c) => ({
+          ...c,
+          props: cloneComponentProps(c.props),
+        })),
+        wires: previous.wires.map((w) => ({
+          ...w,
+          from: { ...w.from },
+          to: { ...w.to },
+        })),
+        notes: previous.notes.map((n) => ({ ...n })),
+        mcuCodes: previous.mcuCodes ? { ...previous.mcuCodes } : undefined,
         updatedAt: Date.now(),
       };
       const sim = simulateCircuit(
@@ -788,9 +824,17 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         id: nextSnap.id,
         name: nextSnap.name,
         description: nextSnap.description,
-        components: nextSnap.components,
-        wires: nextSnap.wires,
-        notes: nextSnap.notes,
+        components: nextSnap.components.map((c) => ({
+          ...c,
+          props: cloneComponentProps(c.props),
+        })),
+        wires: nextSnap.wires.map((w) => ({
+          ...w,
+          from: { ...w.from },
+          to: { ...w.to },
+        })),
+        notes: nextSnap.notes.map((n) => ({ ...n })),
+        mcuCodes: nextSnap.mcuCodes ? { ...nextSnap.mcuCodes } : undefined,
         updatedAt: Date.now(),
       };
       const sim = simulateCircuit(
@@ -1651,6 +1695,22 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     setCodeBoardType: (board) => set({ codeBoardType: board }),
 
     setCodeRunning: (running) => set({ codeRunning: running }),
+
+    setCodeDiagnostics: (codeDiagnostics) => set({ codeDiagnostics }),
+
+    setProjectMcuCode: (board, code) => {
+      const curr = get().project;
+      const nextProject: CircuitProject = {
+        ...curr,
+        mcuCodes: {
+          ...(curr.mcuCodes ?? {}),
+          [board]: code,
+        },
+        updatedAt: Date.now(),
+      };
+      set({ project: nextProject });
+      scheduleAutoSave(nextProject, (ts) => set({ lastSavedAt: ts }));
+    },
 
     toggleBottomDock: () =>
       set((s) => {
