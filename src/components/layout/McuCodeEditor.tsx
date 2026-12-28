@@ -164,6 +164,7 @@ export interface McuCodeEditorProps {
   isDark: boolean;
   errorLine: number | null;
   focusLineRequest: { line: number; seq: number } | null;
+  insertSnippetRequest?: { code: string; seq: number } | null;
   readOnly?: boolean;
 }
 
@@ -173,6 +174,7 @@ export function McuCodeEditor({
   isDark,
   errorLine,
   focusLineRequest,
+  insertSnippetRequest = null,
   readOnly = false,
 }: McuCodeEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -294,6 +296,60 @@ export function McuCodeEditor({
     });
     view.focus();
   }, [focusLineRequest]);
+
+  // Insert snippet at cursor with auto-indentation & native Undo (Ctrl+Z) history
+  useEffect(() => {
+    if (!insertSnippetRequest) return;
+    const view = viewRef.current;
+    if (!view || view.state.readOnly) return;
+
+    const sel = view.state.selection.main;
+    const line = view.state.doc.lineAt(sel.from);
+    const beforeCursor = line.text.slice(0, sel.from - line.from);
+    const lineIndent = line.text.match(/^[\t ]*/)?.[0] ?? "";
+
+    let targetIndent = lineIndent;
+    if (line.text.trim().length === 0 && lineIndent.length === 0 && line.number > 1) {
+      const prevLine = view.state.doc.line(line.number - 1).text;
+      const prevIndent = prevLine.match(/^[\t ]*/)?.[0] ?? "";
+      targetIndent = prevLine.trimEnd().endsWith("{")
+        ? `${prevIndent}  `
+        : prevIndent;
+    }
+
+    const rawLines = insertSnippetRequest.code.split("\n");
+    let insertText: string;
+
+    if (sel.from !== sel.to) {
+      insertText = rawLines
+        .map((ln, idx) => (idx === 0 ? ln : `${targetIndent}${ln}`))
+        .join("\n");
+    } else if (beforeCursor.trim().length === 0) {
+      const firstPrefix = beforeCursor.length === 0 ? targetIndent : "";
+      const contIndent = beforeCursor.length > 0 ? beforeCursor : targetIndent;
+      insertText = rawLines
+        .map((ln, idx) => (idx === 0 ? `${firstPrefix}${ln}` : `${contIndent}${ln}`))
+        .join("\n");
+    } else if (sel.from === line.to) {
+      const nextIndent = beforeCursor.trimEnd().endsWith("{")
+        ? `${lineIndent}  `
+        : lineIndent;
+      insertText = `\n${rawLines.map((ln) => `${nextIndent}${ln}`).join("\n")}`;
+    } else {
+      insertText = rawLines
+        .map((ln, idx) => (idx === 0 ? ln : `${lineIndent}${ln}`))
+        .join("\n");
+    }
+
+    const cursorPos = sel.from + insertText.length;
+    view.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: insertText },
+      selection: { anchor: cursorPos },
+      scrollIntoView: true,
+      userEvent: "input.paste",
+    });
+    view.focus();
+  }, [insertSnippetRequest]);
 
   return (
     <div

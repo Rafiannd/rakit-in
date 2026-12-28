@@ -7,6 +7,7 @@ import { useTheme } from "next-themes";
 import {
   AlertCircle,
   AlertTriangle,
+  Blocks,
   CheckCircle2,
   Code2,
   Cpu,
@@ -32,6 +33,7 @@ const McuCodeEditor = dynamic(
     ),
   }
 );
+import { QuickBlockBar } from "@/components/layout/QuickBlockBar";
 import {
   getDefaultTemplate,
   getTemplatesForBoard,
@@ -110,6 +112,11 @@ export function McuCodeDrawer() {
   } | null>(null);
   const [focusLineRequest, setFocusLineRequest] = useState<{
     line: number;
+    seq: number;
+  } | null>(null);
+  const [quickBlocksOpen, setQuickBlocksOpen] = useState(false);
+  const [insertSnippetRequest, setInsertSnippetRequest] = useState<{
+    code: string;
     seq: number;
   } | null>(null);
   const [panelHeight, setPanelHeight] = useState(195);
@@ -633,6 +640,22 @@ export function McuCodeDrawer() {
           </div>
 
           <div className="flex items-center gap-1">
+            {/* Quick Block Toggle (default closed) */}
+            <button
+              type="button"
+              onClick={() => setQuickBlocksOpen((prev) => !prev)}
+              aria-pressed={quickBlocksOpen}
+              title="Tampilkan atau sembunyikan bilah Blok Cepat"
+              className={`g-btn inline-flex h-7 items-center gap-1 rounded-xl border px-2 font-mono text-[10px] font-bold transition ${
+                quickBlocksOpen
+                  ? "border-[#AECBFA] bg-[#E8F0FE] text-[#174EA6] dark:border-[#8AB4F8]/45 dark:bg-[#1F334D] dark:text-[#8AB4F8]"
+                  : "border-[#DADCE0] bg-white text-[#5F6368] hover:border-[#AECBFA] hover:text-[#202124] dark:border-[#3C4043] dark:bg-[#282A2C] dark:text-[#9AA0A6] dark:hover:text-[#E8EAED]"
+              }`}
+            >
+              <Blocks className="h-3.5 w-3.5" />
+              Blok
+            </button>
+
             {/* Board Switcher */}
             <div
               className="flex rounded-xl border border-[#DADCE0] bg-white p-0.5 dark:border-[#3C4043] dark:bg-[#282A2C]"
@@ -803,6 +826,20 @@ export function McuCodeDrawer() {
           </div>
         )}
 
+        {/* Optional Quick Block Command Builder Bar (default closed) */}
+        {quickBlocksOpen && (
+          <QuickBlockBar
+            board={activeBoard}
+            disabled={isRunning}
+            onInsert={(code) =>
+              setInsertSnippetRequest((prev) => ({
+                code,
+                seq: (prev?.seq ?? 0) + 1,
+              }))
+            }
+          />
+        )}
+
         {/* CodeMirror 6 Editor Surface (lazy-mounted on first open) */}
         <div className="min-h-0 flex-1 overflow-hidden">
           {hasOpenedOnce && (
@@ -812,6 +849,7 @@ export function McuCodeDrawer() {
               isDark={isDark}
               errorLine={firstErrorLine}
               focusLineRequest={focusLineRequest}
+              insertSnippetRequest={insertSnippetRequest}
               readOnly={isRunning}
             />
           )}
