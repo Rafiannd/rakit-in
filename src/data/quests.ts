@@ -359,7 +359,7 @@ export const QUESTS: QuestDefinition[] = [
       "LED menyala normal (3–25 mA) tanpa error.",
     ],
     concepts: ["Troubleshooting", "Batas Arus 25 mA"],
-    recommendedComponents: ["resistor"],
+    recommendedComponents: ["resistor", "led"],
     validatorType: "q1-3-debug-led",
     createStarterProject: () => ({
       id: "quest-q1-3-debug-led",
@@ -467,7 +467,7 @@ export const QUESTS: QuestDefinition[] = [
     difficulty: "Menengah",
     estimatedMinutes: 7,
     story: "Gunakan Potensiometer sebagai pembagi tegangan untuk menyalakan Buzzer Aktif saat tegangan ≥ 2.5V.",
-    flowDiagram: ["+5V → Pot (1)", "Wiper (W) → Buzzer (+)", "Pot (3) & Buzzer (-) → GND"],
+    flowDiagram: ["+5V → Pot (3)", "Wiper (W) → Buzzer (+)", "Pot (1) & Buzzer (-) → GND"],
     steps: [
       {
         id: "place-parts",
@@ -477,7 +477,7 @@ export const QUESTS: QuestDefinition[] = [
       {
         id: "wire-divider",
         title: "Rangkai Pembagi Tegangan ke Buzzer",
-        actionHint: "Sambungkan terminal 1 ke +5V, terminal 3 ke GND, dan kaki tengah Wiper (W) ke Buzzer (+) lalu Buzzer (-) ke GND.",
+        actionHint: "Sambungkan terminal 1 ke GND, terminal 3 ke +5V, dan kaki tengah Wiper (W) ke Buzzer (+) lalu Buzzer (-) ke GND.",
       },
       {
         id: "verify",
@@ -816,7 +816,7 @@ export const QUESTS: QuestDefinition[] = [
     steps: [
       {
         id: "power-servo",
-        title: "Beri Daya +5V & GND ke Servo & LED",
+        title: "Beri Daya +5V & GND ke Servo",
         actionHint: "Salurkan 5V dan GND Arduino ke rel breadboard lalu sambungkan ke +5V & GND Servo SG90.",
       },
       {
@@ -831,12 +831,12 @@ export const QUESTS: QuestDefinition[] = [
       },
     ],
     objectives: [
-      "Hubungkan pin +5V dan GND Arduino Uno R3 ke Servo SG90 (beserta indikator daya breadboard).",
+      "Hubungkan pin +5V dan GND Arduino Uno R3 ke Servo SG90.",
       "Hubungkan pin PWM D9~ Arduino ke pin SIG Servo SG90.",
       "Pada PWM 20% Servo mengarah ~36° dan pada PWM 80% bergerak ke ~144°.",
     ],
     concepts: ["Sinyal PWM", "Motor Servo SG90", "Catu Daya 5V"],
-    recommendedComponents: ["resistor", "led"],
+    recommendedComponents: ["arduino-uno", "servo-sg90"],
     validatorType: "q4-2-arduino-servo-pwm",
     createStarterProject: () =>
       createArduinoWorkbench(

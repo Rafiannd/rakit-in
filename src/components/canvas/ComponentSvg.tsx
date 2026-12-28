@@ -369,7 +369,9 @@ export const ComponentSvg = React.memo(function ComponentSvg({
       }
 
       case "potentiometer": {
-        const wiper = component.props.wiper ?? 0.5;
+        const wiper = Number.isFinite(component.props.wiper)
+          ? Math.max(0.01, Math.min(0.99, component.props.wiper as number))
+          : 0.5;
         const totalR = component.props.resistance ?? 10_000;
         const knobDeg = -135 + wiper * 270;
         const describeArc = (startDeg: number, endDeg: number, radius: number) => {

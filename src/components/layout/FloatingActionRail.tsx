@@ -157,9 +157,9 @@ export function FloatingActionRail({ inCanvas = false }: { inCanvas?: boolean })
     };
   }, [helpMenuOpen, moreMenuOpen]);
 
-  const showNotice = (msg: string) => {
+  const showNotice = (msg: string, durationMs = 3200) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 3200);
+    setTimeout(() => setStatusMessage(null), durationMs);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -168,12 +168,24 @@ export function FloatingActionRail({ inCanvas = false }: { inCanvas?: boolean })
     if (!file) return;
     try {
       const text = await file.text();
-      const imported = parseImportedProjectJson(text);
+      const { project: imported, skippedComponents, skippedWires } =
+        parseImportedProjectJson(text);
       loadProjectData(imported);
-      showNotice(`Proyek "${imported.name}" berhasil dimuat.`);
+      const skippedParts: string[] = [];
+      if (skippedComponents > 0) skippedParts.push(`${skippedComponents} komponen`);
+      if (skippedWires > 0) skippedParts.push(`${skippedWires} kabel`);
+      if (skippedParts.length > 0) {
+        showNotice(
+          `Proyek "${imported.name}" dimuat (${skippedParts.join(" & ")} rusak dilewati).`,
+          5200
+        );
+      } else {
+        showNotice(`Proyek "${imported.name}" berhasil dimuat.`);
+      }
     } catch (err) {
       showNotice(
-        err instanceof Error ? err.message : "Gagal mengimpor file JSON."
+        err instanceof Error ? err.message : "Gagal mengimpor file JSON.",
+        4500
       );
     }
   };

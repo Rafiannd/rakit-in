@@ -7,7 +7,11 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
-    "test": "node scripts/run-tests.mjs"
+    "test": "node scripts/run-tests.mjs",
+    "check:leak": "node scripts/check-security.mjs",
+    "check:types": "tsc --noEmit",
+    "check:fix": "eslint . --fix",
+    "check": "npm run check:leak && npm run check:types && npm test && npm run build"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

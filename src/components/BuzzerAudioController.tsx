@@ -31,6 +31,7 @@ export function BuzzerAudioController() {
           // Ignore teardown errors
         }
       }
+      gainRef.current = null;
       if (oscRef.current) {
         try {
           oscRef.current.stop();
@@ -60,7 +61,7 @@ export function BuzzerAudioController() {
       }
       const ctx = ctxRef.current;
       if (ctx.state === "suspended") {
-        void ctx.resume();
+        void ctx.resume().catch(() => {});
       }
 
       if (!oscRef.current) {

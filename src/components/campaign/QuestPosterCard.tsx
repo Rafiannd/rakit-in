@@ -78,7 +78,7 @@ const POSTER_THEMES: Record<string, PosterTheme> = {
     accentBg: "#3C4043",
     accentText: "#FFFFFF",
   },
-  "q1-4-pembagi-buzzer": {
+  "q1-4-potensiometer-buzzer": {
     artwork: "amber-frames",
     surfaceStyle: {
       background:

@@ -515,6 +515,7 @@ export function simulateCircuit(
     anchorToNode: anchorToNodeStr,
     stripToNode: stripToNodeStr,
     ledStates,
+    diodeCurrents: solve.diodeCurrents,
     buzzerStates,
     icStates: logic.icStates,
     transistorStates,

@@ -59,7 +59,7 @@ export function ProjectManagerModal({
   const [newName, setNewName] = useState("");
   const [restoreMode, setRestoreMode] = useState<"merge" | "replace">("merge");
   const [progressNotice, setProgressNotice] = useState<{
-    kind: "success" | "error";
+    kind: "success" | "warning" | "error";
     text: string;
   } | null>(null);
   const progressFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -193,9 +193,23 @@ export function ProjectManagerModal({
         result.restoredCircuitCount > 0
           ? ` serta ${result.restoredCircuitCount} rangkaian misi`
           : "";
+      const skippedParts: string[] = [];
+      if (parsed.skippedCircuits > 0) {
+        skippedParts.push(`${parsed.skippedCircuits} rangkaian`);
+      }
+      if (parsed.skippedComponents > 0) {
+        skippedParts.push(`${parsed.skippedComponents} komponen`);
+      }
+      if (parsed.skippedWires > 0) {
+        skippedParts.push(`${parsed.skippedWires} kabel`);
+      }
+      const skipSuffix =
+        skippedParts.length > 0
+          ? ` Peringatan: ${skippedParts.join(", ")} rusak dilewati.`
+          : "";
       setProgressNotice({
-        kind: "success",
-        text: `Berhasil memulihkan ${totalDone} misi selesai${circuitMsg} (mode ${restoreMode === "merge" ? "Gabungkan" : "Timpa"}).`,
+        kind: skippedParts.length > 0 ? "warning" : "success",
+        text: `Berhasil memulihkan ${totalDone} misi selesai${circuitMsg} (mode ${restoreMode === "merge" ? "Gabungkan" : "Timpa"}).${skipSuffix}`,
       });
     } catch (err) {
       setProgressNotice({
@@ -615,7 +629,9 @@ export function ProjectManagerModal({
                   className={`rounded-2xl border px-3.5 py-2.5 text-xs font-medium ${
                     progressNotice.kind === "success"
                       ? "border-[#81C995] bg-[#E6F4EA] text-[#137333] dark:border-[#34A853]/50 dark:bg-[#133622] dark:text-[#81C995]"
-                      : "border-[#F6AEA9] bg-[#FCE8E6] text-[#A50E0E] dark:border-[#D93025]/50 dark:bg-[#4D1A17] dark:text-[#FAD2CF]"
+                      : progressNotice.kind === "warning"
+                        ? "border-[#FDD663] bg-[#FEF7E0] text-[#B06000] dark:border-[#FBBC04]/50 dark:bg-[#3A2E14] dark:text-[#FDD663]"
+                        : "border-[#F6AEA9] bg-[#FCE8E6] text-[#A50E0E] dark:border-[#D93025]/50 dark:bg-[#4D1A17] dark:text-[#FAD2CF]"
                   }`}
                 >
                   {progressNotice.text}

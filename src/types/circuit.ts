@@ -253,6 +253,7 @@ export interface SimulationResult {
   anchorToNode: Record<string, string>;
   stripToNode: Record<string, string>;
   ledStates: Record<string, LedSimState>;
+  diodeCurrents?: Record<string, number>;
   buzzerStates: Record<string, { active: boolean; voltage: number; currentMa: number }>;
   icStates: Record<string, IcSimState>;
   transistorStates: Record<string, { conducting: boolean; ibMa: number; icMa: number }>;

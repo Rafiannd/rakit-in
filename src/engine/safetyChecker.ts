@@ -24,7 +24,7 @@ export function runSafetyChecker(
 ): SafetyDiagnostic[] {
   const diagnostics: SafetyDiagnostic[] = [];
 
-  // 1. Short circuit detection on power supplies
+  // 1. Short circuit detection on power supplies & MCU power rails (5V / 3.3V -> GND)
   for (const comp of components) {
     if (
       comp.type === "dc-supply" ||
@@ -45,6 +45,41 @@ export function runSafetyChecker(
           message:
             "Terminal positif (+V) terhubung langsung ke negatif (GND) tanpa beban pembatas arus. Segera periksa kabel jalur daya!",
         });
+      }
+    } else if (comp.type === "arduino-uno" || comp.type === "esp32-devkit") {
+      if (comp.props.enabled === false || !activeSupplyOn) continue;
+      const nGnd = netlist.anchorToNode[`pin:${comp.id}:gnd`];
+      if (nGnd === undefined) continue;
+      const vGnd = solve.voltages[nGnd] ?? 0;
+      const powerRails =
+        comp.type === "arduino-uno"
+          ? [
+              { pinId: "v5", label: "5V", vNom: 5.0 },
+              { pinId: "v33", label: "3.3V", vNom: 3.3 },
+            ]
+          : [
+              { pinId: "vin", label: "5V", vNom: 5.0 },
+              { pinId: "v33", label: "3V3", vNom: 3.3 },
+            ];
+      const boardLabel =
+        comp.label ||
+        (comp.type === "arduino-uno" ? "Arduino Uno R3" : "ESP32");
+      for (const rail of powerRails) {
+        const nRail = netlist.anchorToNode[`pin:${comp.id}:${rail.pinId}`];
+        if (nRail === undefined) continue;
+        const vRail = solve.voltages[nRail] ?? 0;
+        const iRail = (rail.vNom - (vRail - vGnd)) / 0.05;
+        if (nRail === nGnd || Math.abs(iRail) > 2.0) {
+          diagnostics.push({
+            id: `short-${comp.id}-${rail.pinId}`,
+            code: "SHORT_CIRCUIT",
+            severity: "error",
+            componentId: comp.id,
+            title: "Hubungan Singkat (Short Circuit)!",
+            message: `Pin daya ${rail.label} pada ${boardLabel} terhubung langsung ke GND tanpa beban pembatas arus. Segera periksa kabel jalur daya!`,
+          });
+          break;
+        }
       }
     }
   }

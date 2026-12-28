@@ -24,7 +24,10 @@ export function buildCircuitSummaryText(
     } else if (comp.type === "dc-supply") {
       extra = ` (${(comp.props.voltage ?? 5).toFixed(1)}V)`;
     } else if (comp.type === "potentiometer") {
-      extra = ` (${formatOhms(comp.props.resistance ?? 10000)}, wiper ${Math.round((comp.props.wiper ?? 0.5) * 100)}%)`;
+      const safeWiper = Number.isFinite(comp.props.wiper)
+        ? Math.max(0.01, Math.min(0.99, comp.props.wiper as number))
+        : 0.5;
+      extra = ` (${formatOhms(comp.props.resistance ?? 10000)}, wiper ${Math.round(safeWiper * 100)}%)`;
     } else if (comp.type === "led") {
       const st = simulation.ledStates[comp.id];
       if (st) {

@@ -1,3 +1,4 @@
+import { MCU_BOARD_SPECS } from "@/engine/mcuBoardSpec";
 import { simulateCircuit } from "@/engine/simulateCircuit";
 import { isBreadboardType } from "@/lib/breadboardMath";
 import { getComponentBreadboardPinMatches } from "@/lib/breadboardSeating";
@@ -251,19 +252,19 @@ function validateSaklarKendali(
 
   const simClosed = bestClosed;
   const simOpen = bestOpen;
-  const simCurrent = simulateCircuit(project.components, project.wires, avometerMode, true);
 
   const safetyOk = !hasBlockingSafetyErrors(simClosed) && !hasBlockingSafetyErrors(simOpen);
   const litClosed = getSafeLitLeds(simClosed, 3.0);
   const offOpen = areAllLedsOff(simOpen, 0.3);
   const switchWorks = Boolean(activeControl) && litClosed.length > 0 && offOpen;
 
+  const avoClosed = simClosed.avometer;
   const avoOk =
     avometerMode === "VDC" &&
-    simCurrent.avometer.status === "ok" &&
-    simCurrent.avometer.numericValue !== null &&
-    Math.abs(simCurrent.avometer.numericValue) >= 1.5 &&
-    Math.abs(simCurrent.avometer.numericValue) <= 5.5;
+    avoClosed.status === "ok" &&
+    avoClosed.numericValue !== null &&
+    Math.abs(avoClosed.numericValue) >= 1.5 &&
+    Math.abs(avoClosed.numericValue) <= 5.5;
 
   const checks: TestbenchCheckResult[] = [
     {
@@ -298,7 +299,7 @@ function validateSaklarKendali(
       label: "Avometer di mode V DC dan mengukur tegangan rangkaian (1.5V – 5.5V)",
       passed: avoOk,
       detail: avoOk
-        ? `Terbaca ${simCurrent.avometer.displayValue} ${simCurrent.avometer.unit} (${simCurrent.avometer.redTargetLabel} ↔ ${simCurrent.avometer.blackTargetLabel}).`
+        ? `Terbaca ${avoClosed.displayValue} ${avoClosed.unit} (${avoClosed.redTargetLabel} ↔ ${avoClosed.blackTargetLabel}).`
         : avometerMode !== "VDC"
           ? `Avometer masih di mode ${avometerMode}. Putar dial ke V DC.`
           : "Sambungkan probe Merah (+) dan Hitam (COM) ke titik bertegangan 1.5V–5.5V (mis. kaki LED atau +V terhadap GND).",
@@ -313,7 +314,7 @@ function validateSaklarKendali(
     checkedAt: Date.now(),
     checks,
     measuredSummary: avoOk
-      ? `V DC: ${simCurrent.avometer.displayValue} V • Arus ON: ${litClosed[0]?.currentMa.toFixed(1) ?? "0"} mA`
+      ? `V DC: ${avoClosed.displayValue} V • Arus ON: ${litClosed[0]?.currentMa.toFixed(1) ?? "0"} mA`
       : `Mode Avometer: ${avometerMode}`,
   };
 }
@@ -580,7 +581,7 @@ function validatePotensiometerBuzzer(
       passed: dividerWorks,
       detail: dividerWorks
         ? "Buzzer berhasil menyala dan mati mengikuti putaran Wiper Potensiometer!"
-        : "Pastikan terminal 1 ke +5V, terminal 3 ke GND, dan kaki Wiper (tengah) menuju Buzzer (+).",
+        : "Pastikan terminal 1 ke GND, terminal 3 ke +5V, dan kaki Wiper (tengah) menuju Buzzer (+).",
     },
   ];
 
@@ -605,11 +606,17 @@ function validateDiodaPenyearah(
   const simOn = simulateCircuit(enabledComps, project.wires, avometerMode, true);
   const simOff = simulateCircuit(enabledComps, project.wires, avometerMode, false);
 
-  const hasDiode = project.components.some(
+  const diodes = project.components.filter(
     (c) =>
       c.type === "diode-1n4007" &&
       hasComponentConnections(c, project.components, project.wires)
   );
+  const hasDiode = diodes.length > 0;
+  const maxDiodeMa = diodes.reduce(
+    (acc, d) => Math.max(acc, (simOn.diodeCurrents?.[d.id] ?? 0) * 1000),
+    0
+  );
+  const diodeConducting = maxDiodeMa >= 0.5;
   const safetyOk = !hasBlockingSafetyErrors(simOn);
   const litLeds = getSafeLitLeds(simOn, 2.0);
   const offWhenPowerOff = areAllLedsOff(simOff, 0.3);
@@ -632,11 +639,13 @@ function validateDiodaPenyearah(
     {
       id: "led-bias",
       label: "Arus mengalir dalam bias maju (LED menyala aman saat Daya ON)",
-      passed: hasDiode && litLeds.length > 0 && offWhenPowerOff,
+      passed: hasDiode && diodeConducting && litLeds.length > 0 && offWhenPowerOff,
       detail:
-        litLeds.length > 0
-          ? `LED menyala aman pada ${litLeds[0].currentMa.toFixed(1)} mA melewati Dioda.`
-          : "LED belum menyala — cek arah Anoda (A) ke Katoda (K) pada Dioda 1N4007.",
+        diodeConducting && litLeds.length > 0
+          ? `LED menyala aman pada ${litLeds[0].currentMa.toFixed(1)} mA melewati Dioda (${maxDiodeMa.toFixed(1)} mA).`
+          : hasDiode && !diodeConducting
+            ? "Dioda terpasang tetapi tidak dilewati arus maju — pastikan Dioda dipasang SERI (A → K) dengan LED."
+            : "LED belum menyala — cek arah Anoda (A) ke Katoda (K) pada Dioda 1N4007.",
     },
   ];
 
@@ -815,25 +824,34 @@ function validateArduinoLed(
       (c.props.resistance ?? 0) >= 100 &&
       hasComponentConnections(c, project.components, project.wires)
   );
-  const digitalPins = ["d13", "d12", "d11", "d10", "d8", "d7", "d6", "d5", "d3"];
+  const digitalPins = MCU_BOARD_SPECS["arduino-uno"].pins
+    .filter((p) => p.canOutput)
+    .map((p) => p.pinId);
 
   const runWithPin = (pinId: string, high: boolean) =>
     simulateCircuit(
-      project.components.map((c) =>
-        c.id === uno?.id
-          ? {
-              ...c,
-              props: {
-                ...c.props,
-                enabled: true,
-                gpioOutputs: {
-                  ...(c.props.gpioOutputs ?? {}),
-                  [pinId]: high,
-                },
-              },
-            }
-          : c
-      ),
+      project.components.map((c) => {
+        if (c.id !== uno?.id) return c;
+        const nextPwmOutputs = { ...(c.props.pwmOutputs ?? {}) };
+        delete nextPwmOutputs[pinId];
+        return {
+          ...c,
+          props: {
+            ...c.props,
+            enabled: true,
+            gpioModes: {
+              ...(c.props.gpioModes ?? {}),
+              [pinId]: "OUTPUT" as const,
+            },
+            gpioOutputs: {
+              ...(c.props.gpioOutputs ?? {}),
+              [pinId]: high,
+            },
+            pwmOutputs: nextPwmOutputs,
+            ...(pinId === "d9" ? { pwmDuty: high ? 1 : 0 } : {}),
+          },
+        };
+      }),
       project.wires,
       avometerMode,
       true
@@ -922,11 +940,24 @@ function validateArduinoServoPwm(
 
   const runPwm = (duty: number) =>
     simulateCircuit(
-      project.components.map((c) =>
-        c.id === uno?.id
-          ? { ...c, props: { ...c.props, enabled: true, pwmDuty: duty } }
-          : c
-      ),
+      project.components.map((c) => {
+        if (c.id !== uno?.id) return c;
+        const nextPwmOutputs = { ...(c.props.pwmOutputs ?? {}) };
+        delete nextPwmOutputs.d9;
+        return {
+          ...c,
+          props: {
+            ...c.props,
+            enabled: true,
+            gpioModes: {
+              ...(c.props.gpioModes ?? {}),
+              d9: "OUTPUT" as const,
+            },
+            pwmOutputs: nextPwmOutputs,
+            pwmDuty: duty,
+          },
+        };
+      }),
       project.wires,
       avometerMode,
       true
@@ -1008,15 +1039,23 @@ function validateEsp32LdrRgb(
     simulateCircuit(
       project.components.map((c) => {
         if (esp && c.id === esp.id) {
+          const nextPwmOutputs = { ...(c.props.pwmOutputs ?? {}) };
+          delete nextPwmOutputs[pinId];
           return {
             ...c,
             props: {
               ...c.props,
               enabled: true,
+              gpioModes: {
+                ...(c.props.gpioModes ?? {}),
+                [pinId]: "OUTPUT" as const,
+              },
               gpioOutputs: {
                 ...(c.props.gpioOutputs ?? {}),
                 [pinId]: high,
               },
+              pwmOutputs: nextPwmOutputs,
+              ...(pinId === "gpio18" ? { pwmDuty: high ? 1 : 0 } : {}),
             },
           };
         }
@@ -1046,20 +1085,9 @@ function validateEsp32LdrRgb(
   }
   const ldrAdcOk = Boolean(esp && ldr) && maxAdcSwing >= 1.2;
 
-  const espDigitalPins = [
-    "gpio2",
-    "gpio4",
-    "gpio5",
-    "gpio19",
-    "gpio21",
-    "gpio22",
-    "gpio23",
-    "gpio13",
-    "gpio14",
-    "gpio25",
-    "gpio26",
-    "gpio27",
-  ];
+  const espDigitalPins = MCU_BOARD_SPECS["esp32-devkit"].pins
+    .filter((p) => p.canOutput)
+    .map((p) => p.pinId);
 
   const getRgbMaxMa = (sim: ReturnType<typeof simulateCircuit>) => {
     if (!rgb) return { maxMa: 0, burned: false };
@@ -1083,7 +1111,7 @@ function validateEsp32LdrRgb(
       const sl = runScenario(0.5, gp, false);
       const rh = getRgbMaxMa(sh);
       const rl = getRgbMaxMa(sl);
-      if (!rh.burned && rh.maxMa >= 1.0 && rl.maxMa < 0.2) {
+      if (!rh.burned && rh.maxMa >= 0.5 && rl.maxMa < 0.2) {
         rgbHighRes = rh;
         rgbLowRes = rl;
         matchedRgbPin = gp.replace("gpio", "D");
@@ -1098,7 +1126,7 @@ function validateEsp32LdrRgb(
     !hasBlockingSafetyErrors(simHighChecked) &&
     !hasBlockingSafetyErrors(simLowChecked) &&
     !rgbHighRes.burned;
-  const rgbOnOk = Boolean(esp && rgb) && !rgbHighRes.burned && rgbHighRes.maxMa >= 1.0;
+  const rgbOnOk = Boolean(esp && rgb) && !rgbHighRes.burned && rgbHighRes.maxMa >= 0.5;
   const rgbOffOk = rgbOnOk && rgbLowRes.maxMa < 0.2;
 
   const checks: TestbenchCheckResult[] = [

@@ -443,7 +443,10 @@ export function solveMnaDc(
 
         case "potentiometer": {
           const totalR = Math.max(10, comp.props.resistance ?? 10_000);
-          const wiper = Math.max(0.01, Math.min(0.99, comp.props.wiper ?? 0.5));
+          const rawWiper = Number.isFinite(comp.props.wiper)
+            ? (comp.props.wiper as number)
+            : 0.5;
+          const wiper = Math.max(0.01, Math.min(0.99, rawWiper));
           const r1 = Math.max(1, totalR * wiper);
           const r2 = Math.max(1, totalR * (1 - wiper));
           const n1 = nodeOf("p1");

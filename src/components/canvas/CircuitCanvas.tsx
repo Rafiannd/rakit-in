@@ -1668,7 +1668,9 @@ export function CircuitCanvas() {
     const comp = project.components.find((c) => c.id === compId);
     if (actuator === "pot-knob" && comp) {
       safeSetPointerCapture(svgRef.current, e.pointerId);
-      const wiperVal = comp.props.wiper ?? 0.5;
+      const wiperVal = Number.isFinite(comp.props.wiper)
+        ? Math.max(0.01, Math.min(0.99, comp.props.wiper as number))
+        : 0.5;
       dragRef.current = {
         mode: "pot-turn",
         componentId: compId,
@@ -3097,21 +3099,23 @@ export function CircuitCanvas() {
         {pendingWireStart && (
           <motion.div
             key="pending-wire-banner"
-            variants={FLOATING_TOAST_TOP}
+            variants={FLOATING_TOAST_BOTTOM}
             initial="initial"
             animate="animate"
             exit="exit"
             transition={TOAST_SPRING}
-            className="absolute top-14 sm:top-16 left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full bg-[#1A73E8] px-3.5 sm:px-4 py-1.5 text-center font-mono text-[11px] sm:text-xs font-bold text-white shadow-lg"
+            className="absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#1A73E8]/30 bg-white/92 px-3 py-1 font-mono text-[10.5px] font-semibold text-[#174EA6] shadow-md backdrop-blur-md dark:border-[#8AB4F8]/35 dark:bg-[#202124]/92 dark:text-[#AECBFA]"
           >
-            <span>Ketuk pin atau lubang breadboard tujuan untuk menyambung kabel</span>
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1A73E8] dark:bg-[#8AB4F8]" />
+            <span className="truncate">Pilih pin/lubang tujuan</span>
             <button
               type="button"
               onClick={cancelPendingWire}
-              className="rounded-full bg-white/20 p-1 hover:bg-white/30"
+              className="rounded-full p-0.5 text-[#5F6368] hover:bg-black/5 hover:text-[#202124] dark:text-[#9AA0A6] dark:hover:bg-white/10 dark:hover:text-white"
+              title="Batal sambung kabel (Esc)"
               aria-label="Batal sambung kabel"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3 w-3" />
             </button>
           </motion.div>
         )}
@@ -4123,13 +4127,17 @@ export function CircuitCanvas() {
           })()}
 
           {/* Potentiometer Editor */}
-          {selectedComponent.type === "potentiometer" && (
+          {selectedComponent.type === "potentiometer" && (() => {
+            const safeWiper = Number.isFinite(selectedComponent.props.wiper)
+              ? Math.max(0.01, Math.min(0.99, selectedComponent.props.wiper as number))
+              : 0.5;
+            return (
             <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5 dark:border-slate-700">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-600 dark:text-slate-300">Posisi Wiper</span>
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                    {Math.round((selectedComponent.props.wiper ?? 0.5) * 100)}%
+                    {Math.round(safeWiper * 100)}%
                   </span>
                   <button
                     type="button"
@@ -4151,7 +4159,7 @@ export function CircuitCanvas() {
                 min={0.01}
                 max={0.99}
                 step={0.01}
-                value={selectedComponent.props.wiper ?? 0.5}
+                value={safeWiper}
                 onPointerDown={() => pushHistoryCheckpoint()}
                 onChange={(e) =>
                   updateComponentProps(
@@ -4185,7 +4193,8 @@ export function CircuitCanvas() {
                 ))}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* DC Supply Editor */}
           {selectedComponent.type === "dc-supply" && (() => {

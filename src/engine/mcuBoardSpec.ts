@@ -36,7 +36,7 @@ export const MCU_BOARD_SPECS: Record<McuBoardType, BoardSpec> = {
     adcResolution: 1023,
     ledBuiltin: 13,
     defaultBaud: 9600,
-    validPinsSummary: "Digital 3, 5, 6, 7, 8, 9~, 10, 11, 12, 13 & Analog A0–A3",
+    validPinsSummary: "D3, D5–D13, A0–A3",
     pins: [
       { pinId: "d13", num: 13, label: "D13", aliases: ["13", "d13", "led_builtin"], canOutput: true, canPwm: false, canDigitalRead: true, canAnalogRead: false },
       { pinId: "d12", num: 12, label: "D12", aliases: ["12", "d12"], canOutput: true, canPwm: false, canDigitalRead: true, canAnalogRead: false },
@@ -109,7 +109,7 @@ export function resolveBoardPin(
   if (!found) {
     return {
       valid: false,
-      error: `Pin "${rawPin}" tidak tersedia di ${spec.displayName}. Gunakan: ${spec.validPinsSummary}.`,
+      error: `Pin ${rawPin} tidak tersedia pada board ${spec.displayName} Rakit.in. Pin yang tersedia: ${spec.validPinsSummary}.`,
     };
   }
   return { valid: true, spec: found };

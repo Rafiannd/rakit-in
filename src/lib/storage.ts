@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { sanitizeCircuitElements } from "@/lib/shareCircuit";
 import type { CircuitProject, LearningProgress } from "@/types/circuit";
 
 interface RakitInDBSchema extends DBSchema {
@@ -211,7 +212,13 @@ export function downloadProjectJson(project: CircuitProject): void {
   URL.revokeObjectURL(url);
 }
 
-export function parseImportedProjectJson(rawText: string): CircuitProject {
+export interface ParsedImportedProjectResult {
+  project: CircuitProject;
+  skippedComponents: number;
+  skippedWires: number;
+}
+
+export function parseImportedProjectJson(rawText: string): ParsedImportedProjectResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
@@ -219,7 +226,7 @@ export function parseImportedProjectJson(rawText: string): CircuitProject {
     throw new Error("File JSON tidak valid atau rusak.");
   }
 
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Format proyek Rakit.in tidak dikenali.");
   }
 
@@ -239,6 +246,15 @@ export function parseImportedProjectJson(rawText: string): CircuitProject {
     );
   }
 
+  const { components, wires, skippedComponents, skippedWires } =
+    sanitizeCircuitElements(candidate.components, candidate.wires);
+
+  if (candidate.components.length > 0 && components.length === 0) {
+    throw new Error(
+      "Semua komponen pada file JSON rusak atau tidak dikenali."
+    );
+  }
+
   const validNotes = Array.isArray(candidate.notes)
     ? candidate.notes.filter(
         (n) =>
@@ -254,21 +270,25 @@ export function parseImportedProjectJson(rawText: string): CircuitProject {
     : undefined;
 
   return {
-    id:
-      typeof candidate.id === "string" && candidate.id.trim()
-        ? candidate.id
-        : `proj-${Date.now()}`,
-    name:
-      typeof candidate.name === "string" && candidate.name.trim()
-        ? candidate.name
-        : "Proyek Impor",
-    description:
-      typeof candidate.description === "string" ? candidate.description : "",
-    components: candidate.components,
-    wires: candidate.wires,
-    ...(validNotes && validNotes.length > 0 ? { notes: validNotes } : {}),
-    updatedAt: Date.now(),
-    version: 1,
+    project: {
+      id:
+        typeof candidate.id === "string" && candidate.id.trim()
+          ? candidate.id
+          : `proj-${Date.now()}`,
+      name:
+        typeof candidate.name === "string" && candidate.name.trim()
+          ? candidate.name
+          : "Proyek Impor",
+      description:
+        typeof candidate.description === "string" ? candidate.description : "",
+      components,
+      wires,
+      ...(validNotes && validNotes.length > 0 ? { notes: validNotes } : {}),
+      updatedAt: Date.now(),
+      version: 1,
+    },
+    skippedComponents,
+    skippedWires,
   };
 }
 
@@ -369,6 +389,9 @@ export function parseImportedProgressJson(rawText: string): {
   progress: LearningProgress;
   questCircuits: CircuitProject[];
   exportedAt?: string;
+  skippedCircuits: number;
+  skippedComponents: number;
+  skippedWires: number;
 } {
   let parsed: unknown;
   try {
@@ -377,7 +400,7 @@ export function parseImportedProgressJson(rawText: string): {
     throw new Error("File backup JSON tidak valid atau rusak.");
   }
 
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Format backup progres Rakit.in tidak dikenali.");
   }
 
@@ -410,8 +433,14 @@ export function parseImportedProgressJson(rawText: string): {
 
   const rawCircuits = Array.isArray(obj.questCircuits) ? obj.questCircuits : [];
   const questCircuits: CircuitProject[] = [];
+  let skippedCircuits = 0;
+  let skippedComponents = 0;
+  let skippedWires = 0;
   for (const item of rawCircuits) {
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object") {
+      skippedCircuits += 1;
+      continue;
+    }
     const c = item as Record<string, unknown>;
     if (
       typeof c.id === "string" &&
@@ -419,16 +448,25 @@ export function parseImportedProgressJson(rawText: string): {
       Array.isArray(c.components) &&
       Array.isArray(c.wires)
     ) {
+      const sanitized = sanitizeCircuitElements(c.components, c.wires);
+      if (c.components.length > 0 && sanitized.components.length === 0) {
+        skippedCircuits += 1;
+        continue;
+      }
+      skippedComponents += sanitized.skippedComponents;
+      skippedWires += sanitized.skippedWires;
       questCircuits.push({
         id: c.id,
         name:
           typeof c.name === "string" && c.name.trim() ? c.name : c.id,
         description: typeof c.description === "string" ? c.description : "",
-        components: c.components as CircuitProject["components"],
-        wires: c.wires as CircuitProject["wires"],
+        components: sanitized.components,
+        wires: sanitized.wires,
         updatedAt: Date.now(),
         version: 1,
       });
+    } else {
+      skippedCircuits += 1;
     }
   }
 
@@ -437,6 +475,9 @@ export function parseImportedProgressJson(rawText: string): {
     questCircuits,
     exportedAt:
       typeof obj.exportedAt === "string" ? obj.exportedAt : undefined,
+    skippedCircuits,
+    skippedComponents,
+    skippedWires,
   };
 }
 

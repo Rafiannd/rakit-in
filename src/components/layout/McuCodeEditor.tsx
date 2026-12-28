@@ -45,6 +45,8 @@ const ARDUINO_ESP32_COMPLETIONS: Completion[] = [
   { label: "digitalRead", type: "function", detail: "(pin) -> HIGH | LOW", apply: "digitalRead()" },
   { label: "analogRead", type: "function", detail: "(pin) -> 0..1023 / 0..4095", apply: "analogRead()" },
   { label: "analogWrite", type: "function", detail: "(pin, 0..255)", apply: "analogWrite(, 128);" },
+  { label: "tone", type: "function", detail: "(pin, freqHz, durationMs?) — bunyikan buzzer", apply: "tone(, 1000);" },
+  { label: "noTone", type: "function", detail: "(pin) — matikan buzzer", apply: "noTone();" },
   { label: "delay", type: "function", detail: "(ms) — jeda non-blocking", apply: "delay(500);" },
   { label: "delayMicroseconds", type: "function", detail: "(us)", apply: "delayMicroseconds(100);" },
   { label: "millis", type: "function", detail: "() -> ms sejak mulai" },

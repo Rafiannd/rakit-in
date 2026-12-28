@@ -440,24 +440,7 @@ export const QUEST_GHOST_BLUEPRINTS: Record<string, QuestGhostItem[]> = {
       hintText: "Taruh LED di sini (c10–c11)",
     },
   ],
-  "q4-2-arduino-servo-pwm": [
-    {
-      type: "resistor",
-      label: "R Indikator 220Ω",
-      x: 448,
-      y: 224,
-      rotation: 0,
-      hintText: "Taruh R Indikator 220Ω di sini (d10–d14)",
-    },
-    {
-      type: "led",
-      label: "LED Indikator",
-      x: 512,
-      y: 176,
-      rotation: 0,
-      hintText: "Taruh LED di sini (c14–c15)",
-    },
-  ],
+  "q4-2-arduino-servo-pwm": [],
   "q4-3-esp32-ldr-rgb": [
     {
       type: "resistor",
@@ -767,18 +750,18 @@ export const QUEST_GHOST_WIRES: Record<string, QuestGhostWireSpec[]> = {
       bowSlot: 1,
     },
     {
-      id: "q14-pot-vcc",
-      from: { kind: "hole", holeId: "tp3" },
-      to: { kind: "hole", holeId: "a3" },
-      color: "#EF4444",
-      label: "TP3 → A3",
+      id: "q14-pot-gnd",
+      from: { kind: "hole", holeId: "a3" },
+      to: { kind: "hole", holeId: "tm3" },
+      color: "#111827",
+      label: "A3 → TM3",
     },
     {
-      id: "q14-pot-gnd",
-      from: { kind: "hole", holeId: "a5" },
-      to: { kind: "hole", holeId: "tm5" },
-      color: "#111827",
-      label: "A5 → TM5",
+      id: "q14-pot-vcc",
+      from: { kind: "hole", holeId: "tp5" },
+      to: { kind: "hole", holeId: "a5" },
+      color: "#EF4444",
+      label: "TP5 → A5",
     },
     {
       id: "q14-wiper-buz",
@@ -1055,20 +1038,6 @@ export const QUEST_GHOST_WIRES: Record<string, QuestGhostWireSpec[]> = {
       bowDown: true,
       bowSlot: 0,
     },
-    {
-      id: "q42-tp-led",
-      from: { kind: "hole", holeId: "tp10" },
-      to: { kind: "hole", holeId: "a10" },
-      color: "#EF4444",
-      label: "TP10 → A10",
-    },
-    {
-      id: "q42-led-tm",
-      from: { kind: "hole", holeId: "a15" },
-      to: { kind: "hole", holeId: "tm15" },
-      color: "#111827",
-      label: "A15 → TM15",
-    },
   ],
   "q4-3-esp32-ldr-rgb": [
     {
@@ -1201,6 +1170,23 @@ export function resolveQuestBlueprintGhostWires(
 
   const uf = new LocalWireUf();
 
+  const resolvePinNetKey = (
+    comp: PlacedComponent,
+    pinId: string
+  ): string => {
+    const def = COMPONENT_CATALOG[comp.type];
+    const pin = def?.pins.find((p) => p.id === pinId);
+    if (def && pin && breadboards.length > 0) {
+      const wc = getPinWorldCoords(comp, def, pin);
+      const snap = snapWorldToBreadboardHole(wc.x, wc.y, breadboards, 10);
+      if (snap) {
+        const strip = getStripKeyForHole(snap.breadboard, snap.hole.holeId);
+        if (strip) return strip;
+      }
+    }
+    return `pin:${normalizeWireComponentType(comp.type)}:${pinId}`;
+  };
+
   const wireAnchorToNetKey = (anchor: WireAnchor): string | null => {
     if (anchor.kind === "hole") {
       const bb = breadboards.find((b) => b.id === anchor.breadboardId);
@@ -1208,17 +1194,18 @@ export function resolveQuestBlueprintGhostWires(
     }
     const comp = components.find((c) => c.id === anchor.componentId);
     if (!comp) return null;
-    const def = COMPONENT_CATALOG[comp.type];
-    const pin = def?.pins.find((p) => p.id === anchor.pinId);
-    if (def && pin && breadboards.length > 0) {
-      const wc = getPinWorldCoords(comp, def, pin);
-      const snap = snapWorldToBreadboardHole(wc.x, wc.y, breadboards, 10);
-      if (snap) {
-        return getStripKeyForHole(snap.breadboard, snap.hole.holeId);
-      }
-    }
-    return `pin:${normalizeWireComponentType(comp.type)}:${anchor.pinId}`;
+    return resolvePinNetKey(comp, anchor.pinId);
   };
+
+  // Mirror internal component pin continuity from netlistBuilder
+  for (const comp of components) {
+    if (comp.type === "arduino-uno" || comp.type === "esp32-devkit") {
+      uf.union(resolvePinNetKey(comp, "gnd"), resolvePinNetKey(comp, "gnd_top"));
+    } else if (comp.type === "push-button") {
+      uf.union(resolvePinNetKey(comp, "1a"), resolvePinNetKey(comp, "1b"));
+      uf.union(resolvePinNetKey(comp, "2a"), resolvePinNetKey(comp, "2b"));
+    }
+  }
 
   for (const w of wires) {
     const fromKey = wireAnchorToNetKey(w.from);
@@ -1249,7 +1236,7 @@ export function resolveQuestBlueprintGhostWires(
     return {
       x: wc.x,
       y: wc.y,
-      netKey: `pin:${normalizeWireComponentType(comp.type)}:${ep.pinId}`,
+      netKey: resolvePinNetKey(comp, ep.pinId),
     };
   };
 
@@ -1345,17 +1332,19 @@ export function resolveQuestBlueprintGhosts(
     ];
   }
 
-  // Track required slots vs user components per type so we NEVER suggest duplicate/extra components
-  const requiredCountByType = new Map<ComponentType, number>();
+  const normalizeSlotGroup = (type: ComponentType): string =>
+    type === "slide-switch" || type === "push-button" ? "input-control" : type;
+
+  // Track required slots vs user components per group so we NEVER suggest duplicate/extra components
+  const requiredCountByGroup = new Map<string, number>();
   for (const item of items) {
-    requiredCountByType.set(
-      item.type,
-      (requiredCountByType.get(item.type) ?? 0) + 1
-    );
+    const grp = normalizeSlotGroup(item.type);
+    requiredCountByGroup.set(grp, (requiredCountByGroup.get(grp) ?? 0) + 1);
   }
-  const existingCountByType = new Map<ComponentType, number>();
+  const existingCountByGroup = new Map<string, number>();
   for (const c of components) {
-    existingCountByType.set(c.type, (existingCountByType.get(c.type) ?? 0) + 1);
+    const grp = normalizeSlotGroup(c.type);
+    existingCountByGroup.set(grp, (existingCountByGroup.get(grp) ?? 0) + 1);
   }
 
   const usedUserIds = new Set<string>();
@@ -1379,12 +1368,15 @@ export function resolveQuestBlueprintGhosts(
     }
   });
 
-  // Pass 2: match already-seated breadboard components of same type to remaining slots
-  // so user-placed resistors/LEDs anywhere valid never spawn "add another resistor" ghosts!
+  // Pass 2: match already-seated breadboard components of same group (including switch <-> button)
+  // so user-placed parts anywhere valid never spawn "add another" ghosts!
   items.forEach((item, idx) => {
     if (matchedSlotIndices.has(idx)) return;
+    const targetGrp = normalizeSlotGroup(item.type);
     const seatedMatch = components.find((c) => {
-      if (usedUserIds.has(c.id) || c.type !== item.type) return false;
+      if (usedUserIds.has(c.id) || normalizeSlotGroup(c.type) !== targetGrp) {
+        return false;
+      }
       if (breadboards.length === 0) return true;
       return getComponentBreadboardPinMatches(c, breadboards, 10).length > 0;
     });
@@ -1399,16 +1391,18 @@ export function resolveQuestBlueprintGhosts(
   items.forEach((item, idx) => {
     if (matchedSlotIndices.has(idx)) return;
 
-    // Never prompt to add another component of this type if user already has >= blueprint quota on canvas
-    const existingCount = existingCountByType.get(item.type) ?? 0;
-    const requiredCount = requiredCountByType.get(item.type) ?? 0;
-    if (existingCount >= requiredCount) {
-      const candidate = components.find(
-        (c) => !usedUserIds.has(c.id) && c.type === item.type
-      );
-      if (!candidate) return;
-      // Only allow moving an unseated/misplaced existing component, never adding new
-      usedUserIds.add(candidate.id);
+    const targetGrp = normalizeSlotGroup(item.type);
+    // Never prompt to add another component of this group if user already has >= blueprint quota on canvas
+    const existingCount = existingCountByGroup.get(targetGrp) ?? 0;
+    const requiredCount = requiredCountByGroup.get(targetGrp) ?? 0;
+    const userComp = components.find(
+      (c) => !usedUserIds.has(c.id) && normalizeSlotGroup(c.type) === targetGrp
+    );
+    if (existingCount >= requiredCount && !userComp) {
+      return;
+    }
+    if (userComp) {
+      usedUserIds.add(userComp.id);
     }
 
     const def = COMPONENT_CATALOG[item.type];
@@ -1440,13 +1434,8 @@ export function resolveQuestBlueprintGhosts(
       };
     });
 
-    const userComp = components.find(
-      (c) => !usedUserIds.has(c.id) && c.type === item.type
-    );
-    if (userComp) {
-      usedUserIds.add(userComp.id);
-    }
-    const userDim = userComp ? getRotatedDimensions(def, userComp.rotation) : dim;
+    const userDef = userComp ? COMPONENT_CATALOG[userComp.type] : def;
+    const userDim = userComp ? getRotatedDimensions(userDef, userComp.rotation) : dim;
 
     let dynamicHint = item.hintText;
     if (

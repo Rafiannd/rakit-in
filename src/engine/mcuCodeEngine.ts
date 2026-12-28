@@ -23,16 +23,35 @@ export interface McuHardwareBridge {
   analogWrite: (pinId: string, duty01: number) => void;
   digitalRead: (pinId: string) => boolean;
   analogReadVoltage: (pinId: string) => number;
+  onTone?: (pinId: string, frequencyHz: number) => void;
+  onNoTone?: (pinId: string) => void;
   onSerialBegin: (baud: number) => void;
   onSerialOutput: (text: string) => void;
   onDiagnostic: (diag: CodeDiagnostic) => void;
   onStateChange?: (running: boolean) => void;
 }
 
+export const MAX_CONSECUTIVE_SPIN_TICKS = 200_000;
+
+export interface McuRunnerOptions {
+  maxConsecutiveSpinTicks?: number;
+}
+
 class ExecutionStoppedError extends Error {
   constructor() {
     super("EXECUTION_STOPPED");
     this.name = "ExecutionStoppedError";
+  }
+}
+
+class SpinLoopLimitError extends Error {
+  sketchLine: number;
+  constructor(line: number) {
+    super(
+      `Baris ${line}: Loop dihentikan otomatis karena berjalan terus tanpa jeda (kemungkinan infinite loop). Tambahkan delay() atau periksa kondisi berhentinya.`
+    );
+    this.name = "SpinLoopLimitError";
+    this.sketchLine = line;
   }
 }
 
@@ -181,6 +200,34 @@ function collectConstantPins(masked: string, board: McuBoardType): Record<string
   return map;
 }
 
+const SUPPORTED_INCLUDE_HEADERS = new Set([
+  "arduino.h",
+  "servo.h",
+  "wifi.h",
+]);
+
+function validateIncludeDirectives(
+  masked: string,
+  literals: string[],
+  warnings: CodeDiagnostic[]
+): void {
+  const includeRegex = /^\s*#include\s*(?:<([^>\r\n]+)>|(__LIT_(\d+)__))/gm;
+  for (const m of masked.matchAll(includeRegex)) {
+    const rawHeader = m[1] ?? (literals[Number(m[3])] ?? "").replace(/^["']|["']$/g, "");
+    const headerName = rawHeader.trim();
+    if (!headerName) continue;
+    const normalized = headerName.toLowerCase();
+    if (!SUPPORTED_INCLUDE_HEADERS.has(normalized)) {
+      const line = findLineNumber(masked, m.index ?? 0);
+      warnings.push({
+        severity: "warning",
+        line,
+        message: `Library <${headerName}> belum didukung di Rakit.in. Gunakan fungsi bawaan yang tersedia.`,
+      });
+    }
+  }
+}
+
 function validatePinCalls(
   masked: string,
   board: McuBoardType,
@@ -189,7 +236,7 @@ function validatePinCalls(
   warnings: CodeDiagnostic[]
 ): void {
   const callRegex =
-    /\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|ledcAttach|ledcAttachPin|[A-Za-z_]\w*\.attach)\s*\(\s*([A-Za-z0-9_]+)\s*(?:,|\))/g;
+    /\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|tone|noTone|ledcAttach|ledcAttachPin|[A-Za-z_]\w*\.attach)\s*\(\s*([A-Za-z0-9_]+)\s*(?:,|\))/g;
 
   for (const m of masked.matchAll(callRegex)) {
     const fnName = m[1];
@@ -212,7 +259,15 @@ function validatePinCalls(
     }
 
     const spec = pinRes.spec;
-    if ((fnName === "digitalWrite" || fnName === "analogWrite" || fnName.startsWith("ledc") || fnName.endsWith(".attach")) && !spec.canOutput) {
+    if (
+      (fnName === "digitalWrite" ||
+        fnName === "analogWrite" ||
+        fnName === "tone" ||
+        fnName === "noTone" ||
+        fnName.startsWith("ledc") ||
+        fnName.endsWith(".attach")) &&
+      !spec.canOutput
+    ) {
       errors.push({
         severity: "error",
         line,
@@ -234,12 +289,36 @@ function validatePinCalls(
   }
 }
 
+const SANDBOX_GLOBAL_NAMES = [
+  "window",
+  "document",
+  "localStorage",
+  "sessionStorage",
+  "indexedDB",
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "EventSource",
+  "navigator",
+  "location",
+  "history",
+  "globalThis",
+  "self",
+  "top",
+  "parent",
+  "frames",
+  "Function",
+  "importScripts",
+] as const;
+
+const SANDBOX_PARAMS = ["__rt", ...SANDBOX_GLOBAL_NAMES];
+
 let cachedWrapperLineOffset: number | null = null;
 function getFunctionLineOffset(): number {
   if (cachedWrapperLineOffset !== null) return cachedWrapperLineOffset;
   try {
-    const probe = new Function("__rt", "throw new Error('__PROBE__');");
-    probe({});
+    const probe = new Function(...SANDBOX_PARAMS, "throw new Error('__PROBE__');");
+    probe.call(null, {});
   } catch (err) {
     const stack = err instanceof Error ? err.stack ?? "" : "";
     const m = /<anonymous>:(\d+):\d+|Function:(\d+):\d+/.exec(stack);
@@ -248,6 +327,257 @@ function getFunctionLineOffset(): number {
     return cachedWrapperLineOffset;
   }
   return 2;
+}
+
+function isIdentChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[A-Za-z0-9_$]/.test(ch));
+}
+
+function skipWhitespace(src: string, start: number): { index: number; newlines: number } {
+  let i = start;
+  let newlines = 0;
+  while (i < src.length && /\s/.test(src[i])) {
+    if (src[i] === "\n") newlines += 1;
+    i += 1;
+  }
+  return { index: i, newlines };
+}
+
+function findMatchingDelim(
+  src: string,
+  openIndex: number,
+  openCh: string,
+  closeCh: string
+): { closeIndex: number; newlines: number } {
+  let depth = 0;
+  let newlines = 0;
+  for (let i = openIndex; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\n") newlines += 1;
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh) {
+      depth -= 1;
+      if (depth === 0) return { closeIndex: i, newlines };
+    }
+  }
+  return { closeIndex: -1, newlines };
+}
+
+function readKeywordAt(src: string, index: number): string | null {
+  if (isIdentChar(src[index - 1])) return null;
+  let end = index;
+  while (end < src.length && isIdentChar(src[end])) end += 1;
+  return end > index ? src.slice(index, end) : null;
+}
+
+function findSingleStatementEnd(src: string, start: number): number {
+  const { index: i } = skipWhitespace(src, start);
+  if (i >= src.length) return i;
+  if (src[i] === ";") return i + 1;
+  if (src[i] === "{") {
+    const m = findMatchingDelim(src, i, "{", "}");
+    return m.closeIndex === -1 ? src.length : m.closeIndex + 1;
+  }
+
+  const kw = readKeywordAt(src, i);
+  if (kw === "if" || kw === "while" || kw === "for") {
+    const afterKw = skipWhitespace(src, i + kw.length).index;
+    if (src[afterKw] === "(") {
+      const paren = findMatchingDelim(src, afterKw, "(", ")");
+      if (paren.closeIndex !== -1) {
+        let stmtEnd = findSingleStatementEnd(src, paren.closeIndex + 1);
+        if (kw === "if") {
+          const afterIf = skipWhitespace(src, stmtEnd).index;
+          if (readKeywordAt(src, afterIf) === "else") {
+            stmtEnd = findSingleStatementEnd(src, afterIf + 4);
+          }
+        }
+        return stmtEnd;
+      }
+    }
+  } else if (kw === "do") {
+    const bodyEnd = findSingleStatementEnd(src, i + 2);
+    const afterBody = skipWhitespace(src, bodyEnd).index;
+    if (readKeywordAt(src, afterBody) === "while") {
+      const afterWhile = skipWhitespace(src, afterBody + 5).index;
+      if (src[afterWhile] === "(") {
+        const paren = findMatchingDelim(src, afterWhile, "(", ")");
+        if (paren.closeIndex !== -1) {
+          const afterParen = skipWhitespace(src, paren.closeIndex + 1).index;
+          return src[afterParen] === ";" ? afterParen + 1 : paren.closeIndex + 1;
+        }
+      }
+    }
+    return bodyEnd;
+  }
+
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (let p = i; p < src.length; p++) {
+    const ch = src[p];
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === "{") braceDepth += 1;
+    else if (ch === "}") {
+      if (braceDepth === 0) return p;
+      braceDepth -= 1;
+    } else if (
+      ch === ";" &&
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      braceDepth === 0
+    ) {
+      return p + 1;
+    }
+  }
+  return src.length;
+}
+
+/**
+ * Injects cooperative `await __rt.tick(line)` into every loop (`while`, `for`, `do`),
+ * handling nested parens (`while (digitalRead(7) == HIGH)`), Allman braces on next line,
+ * braceless single-statement/empty loops (`while (true);`), and multiple loops per line.
+ * Preserves exact newline counts so runtime error line mapping stays 1-to-1.
+ */
+function instrumentLoops(src: string, baseLine = 1): string {
+  let out = "";
+  let i = 0;
+  let line = baseLine;
+  const doCloseBraces = new Set<number>();
+
+  while (i < src.length) {
+    // Skip `/* include ignored */` or any inline block comment left by transpiler
+    if (src[i] === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      const stop = end === -1 ? src.length : end + 2;
+      for (let k = i; k < stop; k++) {
+        if (src[k] === "\n") line += 1;
+      }
+      out += src.slice(i, stop);
+      i = stop;
+      continue;
+    }
+
+    // Consume `do { ... } while (...);` terminator without wrapping it as a standalone loop
+    if (doCloseBraces.has(i) && src[i] === "}") {
+      doCloseBraces.delete(i);
+      out += "}";
+      i += 1;
+      const ws = skipWhitespace(src, i);
+      if (readKeywordAt(src, ws.index) === "while") {
+        const afterWhile = skipWhitespace(src, ws.index + 5);
+        if (src[afterWhile.index] === "(") {
+          const paren = findMatchingDelim(src, afterWhile.index, "(", ")");
+          if (paren.closeIndex !== -1) {
+            out += src.slice(i, paren.closeIndex + 1);
+            line += ws.newlines + afterWhile.newlines + paren.newlines;
+            i = paren.closeIndex + 1;
+            continue;
+          }
+        }
+      }
+      continue;
+    }
+
+    const kw = readKeywordAt(src, i);
+    if (kw === "while" || kw === "for") {
+      const wsAfterKw = skipWhitespace(src, i + kw.length);
+      if (src[wsAfterKw.index] === "(") {
+        const paren = findMatchingDelim(src, wsAfterKw.index, "(", ")");
+        if (paren.closeIndex !== -1) {
+          const wsAfterCond = skipWhitespace(src, paren.closeIndex + 1);
+          const bodyIdx = wsAfterCond.index;
+          const headerSlice = src.slice(i, bodyIdx);
+          const headerLine = line;
+          const bodyLine = line + wsAfterKw.newlines + paren.newlines + wsAfterCond.newlines;
+
+          if (src[bodyIdx] === "{") {
+            out += `${headerSlice}{ await __rt.tick(${headerLine});`;
+            line = bodyLine;
+            i = bodyIdx + 1;
+            continue;
+          }
+
+          if (src[bodyIdx] === ";") {
+            out += `${headerSlice}{ await __rt.tick(${headerLine}); }`;
+            line = bodyLine;
+            i = bodyIdx + 1;
+            continue;
+          }
+
+          const stmtEnd = findSingleStatementEnd(src, bodyIdx);
+          const rawStmt = src.slice(bodyIdx, stmtEnd);
+          const instrumentedStmt = instrumentLoops(rawStmt, bodyLine);
+          out += `${headerSlice}{ await __rt.tick(${headerLine}); ${instrumentedStmt} }`;
+          let stmtNewlines = 0;
+          for (let k = 0; k < rawStmt.length; k++) {
+            if (rawStmt[k] === "\n") stmtNewlines += 1;
+          }
+          line = bodyLine + stmtNewlines;
+          i = stmtEnd;
+          continue;
+        }
+      }
+      out += kw;
+      i += kw.length;
+      continue;
+    }
+
+    if (kw === "do") {
+      const wsAfterDo = skipWhitespace(src, i + 2);
+      const bodyIdx = wsAfterDo.index;
+      const bodyLine = line + wsAfterDo.newlines;
+      if (src[bodyIdx] === "{") {
+        const brace = findMatchingDelim(src, bodyIdx, "{", "}");
+        if (brace.closeIndex !== -1) {
+          doCloseBraces.add(brace.closeIndex);
+        }
+        out += `${src.slice(i, bodyIdx)}{ await __rt.tick(${line});`;
+        line = bodyLine;
+        i = bodyIdx + 1;
+        continue;
+      }
+      const stmtEnd = findSingleStatementEnd(src, bodyIdx);
+      const rawStmt = src.slice(bodyIdx, stmtEnd);
+      const instrumentedStmt = instrumentLoops(rawStmt, bodyLine);
+      out += `${src.slice(i, bodyIdx)}{ await __rt.tick(${line}); ${instrumentedStmt} }`;
+      let stmtNewlines = 0;
+      for (let k = 0; k < rawStmt.length; k++) {
+        if (rawStmt[k] === "\n") stmtNewlines += 1;
+      }
+      line = bodyLine + stmtNewlines;
+      i = stmtEnd;
+      // Consume trailing `while (cond)` of braceless `do stmt while (cond);`
+      const wsAfterStmt = skipWhitespace(src, i);
+      if (readKeywordAt(src, wsAfterStmt.index) === "while") {
+        const afterWhile = skipWhitespace(src, wsAfterStmt.index + 5);
+        if (src[afterWhile.index] === "(") {
+          const paren = findMatchingDelim(src, afterWhile.index, "(", ")");
+          if (paren.closeIndex !== -1) {
+            out += src.slice(i, paren.closeIndex + 1);
+            line += wsAfterStmt.newlines + afterWhile.newlines + paren.newlines;
+            i = paren.closeIndex + 1;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (kw) {
+      out += kw;
+      i += kw.length;
+      continue;
+    }
+
+    if (src[i] === "\n") line += 1;
+    out += src[i];
+    i += 1;
+  }
+
+  return out;
 }
 
 const CPP_TYPES =
@@ -296,8 +626,7 @@ function transpileArduinoToAsyncJs(source: string): {
   }
 
   // Pass 2: transform line-by-line preserving exact line count
-  const transformedLines = lines.map((line, idx) => {
-    const lineNum = idx + 1;
+  const transformedLines = lines.map((line) => {
     let out = line;
 
     // #include lines
@@ -364,16 +693,6 @@ function transpileArduinoToAsyncJs(source: string): {
     out = out.replace(/\(\s*(?:float|double)\s*\)/g, "Number");
     out = out.replace(/\(\s*int\s*\)/g, "Math.trunc");
 
-    // Cooperative yield inside while/for/do loops so infinite loops never lock the UI
-    if (/\b(?:while|for)\s*\([^)]*\)\s*\{/.test(out)) {
-      out = out.replace(
-        /(\b(?:while|for)\s*\([^)]*\)\s*\{)/,
-        `$1 await __rt.tick(${lineNum});`
-      );
-    } else if (/^\s*do\s*\{/.test(out)) {
-      out = out.replace(/^(\s*do\s*\{)/, `$1 await __rt.tick(${lineNum});`);
-    }
-
     // Async runtime primitives
     out = out.replace(/\bdelay\s*\(/g, "await __rt.delay(");
     out = out.replace(/\bdelayMicroseconds\s*\(/g, "await __rt.delayMicroseconds(");
@@ -389,9 +708,10 @@ function transpileArduinoToAsyncJs(source: string): {
     return out;
   });
 
-  const restoredBody = restoreLiterals(transformedLines.join("\n"), literals);
+  const instrumentedBody = instrumentLoops(transformedLines.join("\n"));
+  const restoredBody = restoreLiterals(instrumentedBody, literals);
   const fullProgram = [
-    `"use strict"; const { HIGH, LOW, INPUT, OUTPUT, INPUT_PULLUP, LED_BUILTIN, A0, A1, A2, A3, WL_CONNECTED, WL_DISCONNECTED, WL_IDLE_STATUS, pinMode, digitalWrite, digitalRead, analogRead, analogWrite, delay, delayMicroseconds, millis, micros, map, constrain, min, max, abs, random, randomSeed, ledcSetup, ledcAttachPin, ledcAttach, ledcWrite, Serial, WiFi } = __rt;`,
+    `"use strict"; const { HIGH, LOW, INPUT, OUTPUT, INPUT_PULLUP, LED_BUILTIN, A0, A1, A2, A3, WL_CONNECTED, WL_DISCONNECTED, WL_IDLE_STATUS, pinMode, digitalWrite, digitalRead, analogRead, analogWrite, tone, noTone, delay, delayMicroseconds, millis, micros, map, constrain, min, max, abs, random, randomSeed, ledcSetup, ledcAttachPin, ledcAttach, ledcWrite, Serial, WiFi } = __rt;`,
     restoredBody,
     `return { setup: typeof setup === "function" ? setup : null, loop: typeof loop === "function" ? loop : null };`,
   ].join("\n");
@@ -399,7 +719,7 @@ function transpileArduinoToAsyncJs(source: string): {
   const errors: CodeDiagnostic[] = [];
   try {
     // Validate JS syntax right away
-    new Function("__rt", fullProgram);
+    new Function(...SANDBOX_PARAMS, fullProgram);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const offset = getFunctionLineOffset();
@@ -437,10 +757,19 @@ export function verifySketch(
     return { ok: false, errors, warnings };
   }
 
-  const { masked } = maskCommentsAndLiterals(code);
+  const { masked, literals } = maskCommentsAndLiterals(code);
   const bracketErr = checkBracketBalance(masked);
   if (bracketErr) {
     errors.push(bracketErr);
+  }
+
+  const blockedEvalMatch = /\beval\s*\(/.exec(masked);
+  if (blockedEvalMatch) {
+    errors.push({
+      severity: "error",
+      line: findLineNumber(masked, blockedEvalMatch.index),
+      message: "Perintah 'eval()' tidak diizinkan di simulator kode MCU.",
+    });
   }
 
   if (!/\bvoid\s+setup\s*\(/.test(masked)) {
@@ -458,6 +787,7 @@ export function verifySketch(
     });
   }
 
+  validateIncludeDirectives(masked, literals, warnings);
   const constPins = collectConstantPins(masked, board);
   validatePinCalls(masked, board, constPins, errors, warnings);
 
@@ -479,6 +809,7 @@ export function verifySketch(
 export class McuExecutionRunner {
   private abortController: AbortController | null = null;
   private activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  private toneTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private serialInputBuffer: string[] = [];
   private running = false;
   private startTimeMs = 0;
@@ -489,6 +820,15 @@ export class McuExecutionRunner {
 
   activeTimerCount(): number {
     return this.activeTimers.size;
+  }
+
+  private clearToneTimer(pinId: string): void {
+    const existing = this.toneTimers.get(pinId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.activeTimers.delete(existing);
+      this.toneTimers.delete(pinId);
+    }
   }
 
   sendSerialInput(text: string, appendNewline = true): void {
@@ -509,6 +849,7 @@ export class McuExecutionRunner {
       clearTimeout(t);
     }
     this.activeTimers.clear();
+    this.toneTimers.clear();
     this.serialInputBuffer = [];
     if (wasRunning && this.activeBridge?.onStateChange) {
       this.activeBridge.onStateChange(false);
@@ -521,7 +862,8 @@ export class McuExecutionRunner {
   start(
     code: string,
     board: McuBoardType,
-    bridge: McuHardwareBridge
+    bridge: McuHardwareBridge,
+    options?: McuRunnerOptions
   ): VerifySketchResult {
     this.stop();
 
@@ -600,6 +942,14 @@ export class McuExecutionRunner {
     };
 
     let lastYieldAt = Date.now();
+    let ticksSinceYield = 0;
+    let consecutiveSpinTicks = 0;
+    const maxSpinTicks =
+      options?.maxConsecutiveSpinTicks !== undefined &&
+      Number.isFinite(options.maxConsecutiveSpinTicks) &&
+      options.maxConsecutiveSpinTicks > 0
+        ? Math.floor(options.maxConsecutiveSpinTicks)
+        : MAX_CONSECUTIVE_SPIN_TICKS;
 
     const rt = {
       HIGH: 1,
@@ -642,12 +992,14 @@ export class McuExecutionRunner {
 
       digitalRead: (pin: string | number): number => {
         assertAlive();
+        consecutiveSpinTicks = 0;
         const pinSpec = resolveRuntimePin(pin);
         return bridge.digitalRead(pinSpec.pinId) ? 1 : 0;
       },
 
       analogRead: (pin: string | number): number => {
         assertAlive();
+        consecutiveSpinTicks = 0;
         const pinSpec = resolveRuntimePin(pin);
         const volts = bridge.analogReadVoltage(pinSpec.pinId);
         const norm = Math.max(0, Math.min(1, volts / spec.logicVoltage));
@@ -664,6 +1016,59 @@ export class McuExecutionRunner {
         }
         const duty01 = Math.max(0, Math.min(1, Number(value) / 255));
         bridge.analogWrite(pinSpec.pinId, duty01);
+      },
+
+      tone: (pin: string | number, frequency: number, duration?: number) => {
+        assertAlive();
+        const pinSpec = resolveRuntimePin(pin);
+        if (!pinSpec.canOutput) {
+          throw new Error(
+            `Pin ${pinSpec.label} pada ${spec.displayName} khusus INPUT, tidak bisa tone().`
+          );
+        }
+        this.clearToneTimer(pinSpec.pinId);
+        const freq = Number(frequency);
+        if (!Number.isFinite(freq) || freq <= 0) {
+          bridge.digitalWrite(pinSpec.pinId, false);
+          bridge.onNoTone?.(pinSpec.pinId);
+          return;
+        }
+        bridge.setPinMode(pinSpec.pinId, "OUTPUT");
+        bridge.digitalWrite(pinSpec.pinId, true);
+        bridge.onTone?.(pinSpec.pinId, freq);
+
+        if (duration !== undefined) {
+          const rawDur = Number(duration);
+          if (Number.isFinite(rawDur) && rawDur > 0) {
+            const safeMs = Math.min(rawDur, 60_000);
+            const timer = setTimeout(() => {
+              this.activeTimers.delete(timer);
+              if (this.toneTimers.get(pinSpec.pinId) === timer) {
+                this.toneTimers.delete(pinSpec.pinId);
+              }
+              if (controller.signal.aborted || !this.running || this.abortController !== controller) {
+                return;
+              }
+              bridge.digitalWrite(pinSpec.pinId, false);
+              bridge.onNoTone?.(pinSpec.pinId);
+            }, safeMs);
+            this.toneTimers.set(pinSpec.pinId, timer);
+            this.activeTimers.add(timer);
+          }
+        }
+      },
+
+      noTone: (pin: string | number) => {
+        assertAlive();
+        const pinSpec = resolveRuntimePin(pin);
+        if (!pinSpec.canOutput) {
+          throw new Error(
+            `Pin ${pinSpec.label} pada ${spec.displayName} khusus INPUT, tidak bisa noTone().`
+          );
+        }
+        this.clearToneTimer(pinSpec.pinId);
+        bridge.digitalWrite(pinSpec.pinId, false);
+        bridge.onNoTone?.(pinSpec.pinId);
       },
 
       ledcSetup: (channel: number, _freq: number, resolutionBits = 8) => {
@@ -730,6 +1135,8 @@ export class McuExecutionRunner {
 
       delay: async (ms: number) => {
         delayCalledInTick = true;
+        consecutiveSpinTicks = 0;
+        ticksSinceYield = 0;
         lastYieldAt = Date.now();
         await waitMs(Number(ms) || 0);
       },
@@ -738,6 +1145,9 @@ export class McuExecutionRunner {
         const ms = (Number(us) || 0) / 1000;
         if (ms >= 1) {
           delayCalledInTick = true;
+          consecutiveSpinTicks = 0;
+          ticksSinceYield = 0;
+          lastYieldAt = Date.now();
           await waitMs(ms);
         } else {
           assertAlive();
@@ -769,9 +1179,18 @@ export class McuExecutionRunner {
       randomSeed: () => undefined,
 
       tick: async (line?: number) => {
-        void line;
         assertAlive();
-        if (Date.now() - lastYieldAt >= 16) {
+        consecutiveSpinTicks += 1;
+        if (consecutiveSpinTicks > maxSpinTicks) {
+          const safeLine =
+            typeof line === "number" && Number.isFinite(line) && line >= 1
+              ? Math.floor(line)
+              : 1;
+          throw new SpinLoopLimitError(safeLine);
+        }
+        ticksSinceYield += 1;
+        if (ticksSinceYield >= 10_000 || Date.now() - lastYieldAt >= 16) {
+          ticksSinceYield = 0;
           lastYieldAt = Date.now();
           await waitMs(0);
         }
@@ -792,21 +1211,25 @@ export class McuExecutionRunner {
         },
         available: (): number => {
           assertAlive();
+          consecutiveSpinTicks = 0;
           return this.serialInputBuffer.length;
         },
         read: (): string | number => {
           assertAlive();
+          consecutiveSpinTicks = 0;
           if (this.serialInputBuffer.length === 0) return -1;
           return this.serialInputBuffer.shift() ?? -1;
         },
         readString: (): string => {
           assertAlive();
+          consecutiveSpinTicks = 0;
           const txt = this.serialInputBuffer.join("");
           this.serialInputBuffer = [];
           return txt;
         },
         readStringUntil: (terminator: string): string => {
           assertAlive();
+          consecutiveSpinTicks = 0;
           const idx = this.serialInputBuffer.indexOf(terminator);
           if (idx === -1) {
             const all = this.serialInputBuffer.join("");
@@ -840,8 +1263,12 @@ export class McuExecutionRunner {
 
     void (async () => {
       try {
-        const factory = new Function("__rt", verified.transpiledJs!);
-        const program = factory(rt) as {
+        const factory = new Function(...SANDBOX_PARAMS, verified.transpiledJs!);
+        const program = factory.call(
+          null,
+          rt,
+          ...SANDBOX_GLOBAL_NAMES.map(() => undefined)
+        ) as {
           setup: (() => Promise<void>) | null;
           loop: (() => Promise<void>) | null;
         };
@@ -852,6 +1279,7 @@ export class McuExecutionRunner {
 
         while (!controller.signal.aborted && this.running) {
           delayCalledInTick = false;
+          consecutiveSpinTicks = 0;
           if (program.loop) {
             await program.loop();
           }
@@ -863,6 +1291,16 @@ export class McuExecutionRunner {
         }
       } catch (err) {
         if (err instanceof ExecutionStoppedError) return;
+        if (this.abortController !== controller) return;
+        if (err instanceof SpinLoopLimitError) {
+          bridge.onDiagnostic({
+            severity: "error",
+            line: err.sketchLine,
+            message: err.message,
+          });
+          this.stop();
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         const explicitLine = (err as { sketchLine?: number }).sketchLine;
         const stack = err instanceof Error ? err.stack ?? "" : "";

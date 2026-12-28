@@ -54,6 +54,10 @@ import {
   SHARE_HASH_PREFIX,
 } from "@/lib/shareCircuit";
 import {
+  buildAppRouteUrl,
+  parseAppRouteFromSearch,
+} from "@/lib/urlNavigation";
+import {
   assignTidyWireLanes,
   computeSmartOrthogonalPoints,
   getComponentObstacleRects,
@@ -63,6 +67,7 @@ import {
   exportProjectToJson,
   mergeLearningProgress,
   parseImportedProgressJson,
+  parseImportedProjectJson,
 } from "@/lib/storage";
 
 test("Starter LED circuit simulates safely (~13.6 mA) and passes Quest 1.1 & 1.2", () => {
@@ -233,7 +238,18 @@ test("Quest Ghost Blueprints snap cleanly onto breadboard holes for all 10 quest
       c.type === "breadboard-400" ? { ...c, x: c.x + 32, y: c.y + 16 } : c
     );
     const ghosts = resolveQuestBlueprintGhosts(quest.id, movedComps);
-    assert.ok(ghosts.length > 0, `Quest ${quest.id} must have at least 1 ghost target`);
+    const ghostWires = resolveQuestBlueprintGhostWires(
+      quest.id,
+      movedComps,
+      proj.wires
+    );
+    assert.ok(
+      ghosts.length > 0 || ghostWires.length > 0,
+      `Quest ${quest.id} must have at least 1 ghost component or ghost wire target`
+    );
+    if ((QUEST_GHOST_BLUEPRINTS[quest.id]?.length ?? 0) > 0) {
+      assert.ok(ghosts.length > 0, `Quest ${quest.id} must resolve its ghost component targets`);
+    }
     for (const g of ghosts) {
       assert.ok(g.pins.length > 0, `Ghost ${g.componentName} must have pins`);
       assert.ok(
@@ -1413,4 +1429,1054 @@ test("shouldAutoOpenPlacementGuide opens at 3rd mistake and then every 5 mistake
   assert.equal(shouldAutoOpenPlacementGuide(9), false);
   assert.equal(shouldAutoOpenPlacementGuide(12), false);
   assert.equal(shouldAutoOpenPlacementGuide(13), true);
+});
+
+test("parseImportedProjectJson & parseImportedProgressJson handle broken JSON and filter corrupt/orphan entries", () => {
+  // 1. Totally malformed JSON or invalid root structures must reject cleanly
+  assert.throws(
+    () => parseImportedProjectJson("{broken json"),
+    /tidak valid|rusak/i
+  );
+  assert.throws(() => parseImportedProjectJson("[]"), /tidak dikenali/i);
+  assert.throws(() => parseImportedProjectJson("null"), /tidak dikenali/i);
+  assert.throws(
+    () => parseImportedProgressJson("{broken json"),
+    /tidak valid|rusak/i
+  );
+  assert.throws(() => parseImportedProgressJson("[]"), /tidak dikenali/i);
+
+  // 2. Project with mixed valid/corrupt components + valid/orphan/corrupt wires
+  const starter = createStarterProject();
+  const validBb = starter.components.find((c) => c.type === "breadboard-400")!;
+  const validPsu = starter.components.find((c) => c.type === "dc-supply")!;
+  const mixedProjectJson = JSON.stringify({
+    schema: "rakit-in-v1",
+    project: {
+      id: "lab-mixed",
+      name: "Uji Campuran",
+      components: [
+        validBb,
+        validPsu,
+        null,
+        { id: "bad-type", type: "unknown-part", x: 10, y: 10, rotation: 0, props: {} },
+        { id: "bad-pos", type: "resistor", x: "NaN", y: 10, rotation: 0, props: {} },
+      ],
+      wires: [
+        {
+          id: "w-valid",
+          color: "#EF4444",
+          from: { kind: "pin", componentId: validPsu.id, pinId: "pos" },
+          to: { kind: "hole", breadboardId: validBb.id, holeId: "tp2" },
+        },
+        {
+          id: "w-orphan-pin",
+          color: "#111827",
+          from: { kind: "pin", componentId: "bad-type", pinId: "p1" },
+          to: { kind: "hole", breadboardId: validBb.id, holeId: "a1" },
+        },
+        {
+          id: "w-orphan-bb",
+          color: "#111827",
+          from: { kind: "hole", breadboardId: "missing-bb", holeId: "a1" },
+          to: { kind: "hole", breadboardId: validBb.id, holeId: "a2" },
+        },
+        null,
+      ],
+    },
+  });
+
+  const parsedProj = parseImportedProjectJson(mixedProjectJson);
+  assert.equal(parsedProj.project.components.length, 2);
+  assert.equal(parsedProj.project.wires.length, 1);
+  assert.equal(parsedProj.project.wires[0].id, "w-valid");
+  assert.equal(parsedProj.skippedComponents, 3);
+  assert.equal(parsedProj.skippedWires, 3);
+
+  // All components corrupted must reject rather than silently clearing the board
+  assert.throws(
+    () =>
+      parseImportedProjectJson(
+        JSON.stringify({
+          schema: "rakit-in-v1",
+          project: { id: "all-bad", name: "Rusak", components: [null], wires: [] },
+        })
+      ),
+    /rusak|tidak dikenali/i
+  );
+
+  // 3. Progress backup with mixed questCircuits (valid, partially corrupt, and totally corrupt)
+  const mixedProgressJson = JSON.stringify({
+    schema: "rakit-in-progress-v1",
+    progress: {
+      completedExperiments: ["q1-1-led-aman"],
+      questScores: { "q1-1-led-aman": 100 },
+    },
+    questCircuits: [
+      {
+        id: "quest-q1-1-led-aman",
+        name: "Misi 1.1",
+        components: [validBb, validPsu, { id: "bad", type: "nope", x: 0, y: 0, rotation: 0, props: {} }],
+        wires: [
+          {
+            id: "qw-ok",
+            color: "#EF4444",
+            from: { kind: "pin", componentId: validPsu.id, pinId: "pos" },
+            to: { kind: "hole", breadboardId: validBb.id, holeId: "tp2" },
+          },
+          {
+            id: "qw-orphan",
+            color: "#111827",
+            from: { kind: "pin", componentId: "bad", pinId: "p1" },
+            to: { kind: "hole", breadboardId: validBb.id, holeId: "a1" },
+          },
+        ],
+      },
+      {
+        id: "quest-all-bad",
+        name: "Kosong Rusak",
+        components: [null],
+        wires: [],
+      },
+      "invalid-entry",
+    ],
+  });
+
+  const parsedProg = parseImportedProgressJson(mixedProgressJson);
+  assert.equal(parsedProg.questCircuits.length, 1);
+  assert.equal(parsedProg.questCircuits[0].components.length, 2);
+  assert.equal(parsedProg.questCircuits[0].wires.length, 1);
+  assert.equal(parsedProg.skippedCircuits, 2);
+  assert.equal(parsedProg.skippedComponents, 1);
+  assert.equal(parsedProg.skippedWires, 1);
+});
+
+test("mnaSolver guards invalid potentiometer wiper values (NaN, undefined, Infinity, string) against NaN/Infinity", () => {
+  const testWipers: unknown[] = [Number.NaN, undefined, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, "abc"];
+
+  for (const badWiper of testWipers) {
+    const comps: PlacedComponent[] = [
+      {
+        id: "psu-w",
+        type: "dc-supply",
+        x: 0,
+        y: 0,
+        rotation: 0,
+        label: "PSU",
+        props: { voltage: 5, enabled: true },
+      },
+      {
+        id: "pot-w",
+        type: "potentiometer",
+        x: 160,
+        y: 0,
+        rotation: 0,
+        label: "POT",
+        props: {
+          resistance: 1000,
+          wiper: badWiper as number,
+        },
+      },
+    ];
+    const wires: Wire[] = [
+      {
+        id: "w-vcc",
+        color: "#EF4444",
+        from: { kind: "pin", componentId: "psu-w", pinId: "pos" },
+        to: { kind: "pin", componentId: "pot-w", pinId: "p3" },
+      },
+      {
+        id: "w-gnd",
+        color: "#111827",
+        from: { kind: "pin", componentId: "psu-w", pinId: "neg" },
+        to: { kind: "pin", componentId: "pot-w", pinId: "p1" },
+      },
+    ];
+
+    const sim = simulateCircuit(comps, wires, "VDC", true);
+    for (const v of Object.values(sim.nodeVoltages)) {
+      assert.ok(Number.isFinite(v), `Node voltage must be finite for wiper=${String(badWiper)}, got ${v}`);
+    }
+    const wiperNode = sim.anchorToNode["pin:pot-w:wiper"];
+    assert.ok(wiperNode !== undefined);
+    const wiperV = sim.nodeVoltages[wiperNode];
+    assert.ok(
+      Math.abs(wiperV - 2.5) < 0.05,
+      `Invalid wiper (${String(badWiper)}) should fall back to 0.5 (~2.5V), got ${wiperV}`
+    );
+  }
+});
+
+test("MCU transpiler instruments nested-paren, Allman, braceless, and do-while loops safely without freezing", async () => {
+  const nestedAndAllman = `
+void setup() {
+  pinMode(7, INPUT_PULLUP);
+}
+void loop() {
+  while (digitalRead(7) == HIGH)
+  {
+    digitalWrite(13, HIGH);
+  }
+  while (true);
+}
+`;
+  const v1 = verifySketch(nestedAndAllman, "arduino-uno");
+  assert.equal(v1.ok, true, `Expected verify ok, got ${v1.errors.map((e) => e.message).join("; ")}`);
+  assert.ok(v1.transpiledJs);
+  const tickCount = (v1.transpiledJs.match(/await __rt\.tick\(/g) ?? []).length;
+  assert.ok(tickCount >= 2, `Expected at least 2 injected tick() calls, got ${tickCount}`);
+
+  // Braceless for-loop + do-while must compile cleanly and produce exact Serial output
+  const comboSketch = `
+int done = 0;
+void setup() {
+  Serial.begin(9600);
+}
+void loop() {
+  if (done == 0) {
+    for (int i = 0; i < 3; i++) Serial.println(i);
+    int k = 0;
+    do {
+      k++;
+    } while (k < 2);
+    Serial.println(k);
+    done = 1;
+  }
+  delay(100);
+}
+`;
+  const out: string[] = [];
+  const diags: string[] = [];
+  const runner = new McuExecutionRunner();
+  const res = runner.start(comboSketch, "arduino-uno", {
+    setPinMode: () => {},
+    digitalWrite: () => {},
+    analogWrite: () => {},
+    digitalRead: () => false,
+    analogReadVoltage: () => 0,
+    onSerialBegin: () => {},
+    onSerialOutput: (t) => out.push(t),
+    onDiagnostic: (d) => diags.push(d.message),
+  });
+  assert.equal(res.ok, true, `Combo sketch failed: ${res.errors.map((e) => e.message).join("; ")}`);
+  await new Promise((r) => setTimeout(r, 60));
+  runner.stop();
+  assert.equal(diags.length, 0, `Unexpected diagnostics: ${diags.join("; ")}`);
+  assert.equal(out.join(""), "0\n1\n2\n2\n");
+  assert.equal(runner.activeTimerCount(), 0);
+});
+
+test("MCU execution shadows sensitive browser globals and ignores late errors from previous runs", async () => {
+  const probeSketch = `
+int done = 0;
+void setup() {
+  Serial.begin(9600);
+  Serial.println(typeof window);
+  Serial.println(typeof document);
+  Serial.println(typeof localStorage);
+  Serial.println(typeof fetch);
+  Serial.println(typeof globalThis);
+  Serial.println(typeof Function);
+}
+void loop() {
+  delay(100);
+}
+`;
+  const out: string[] = [];
+  const diags: string[] = [];
+  const runner = new McuExecutionRunner();
+  const r = runner.start(probeSketch, "arduino-uno", {
+    setPinMode: () => {},
+    digitalWrite: () => {},
+    analogWrite: () => {},
+    digitalRead: () => false,
+    analogReadVoltage: () => 0,
+    onSerialBegin: () => {},
+    onSerialOutput: (t) => out.push(t),
+    onDiagnostic: (d) => diags.push(d.message),
+  });
+  assert.equal(r.ok, true);
+  await new Promise((res) => setTimeout(res, 40));
+  runner.stop();
+  assert.equal(diags.length, 0);
+  assert.equal(
+    out.join(""),
+    "undefined\nundefined\nundefined\nundefined\nundefined\nundefined\n"
+  );
+
+  // Blocked eval() must be rejected cleanly during verifySketch
+  const blockedCall = ["ev", "al"].join("") + '("1+1");';
+  const evalCheck = verifySketch(`void setup() { ${blockedCall} } void loop() {}`, "arduino-uno");
+  assert.equal(evalCheck.ok, false);
+  assert.ok(evalCheck.errors.some((e) => e.message.includes("tidak diizinkan")));
+
+  // Race test: run #1 throws asynchronously after delay(15), replaced by run #2 before settling
+  const run2Diags: string[] = [];
+  const failingRun1 = `
+void setup() {
+  delay(15);
+  digitalWrite(13, HIGH);
+}
+void loop() {
+  delay(50);
+}
+`;
+  const healthyRun2 = `
+void setup() {}
+void loop() {
+  delay(50);
+}
+`;
+  let run1Triggered = false;
+  try {
+    runner.start(failingRun1, "arduino-uno", {
+      setPinMode: () => {},
+      digitalWrite: () => {
+        run1Triggered = true;
+        throw new Error("late run1 boom");
+      },
+      analogWrite: () => {},
+      digitalRead: () => false,
+      analogReadVoltage: () => 0,
+      onSerialBegin: () => {},
+      onSerialOutput: () => {},
+      onDiagnostic: (d) => run2Diags.push(d.message),
+    });
+    // Immediately replace with run #2 while run #1 is suspended in delay(15)
+    runner.start(healthyRun2, "arduino-uno", {
+      setPinMode: () => {},
+      digitalWrite: () => {},
+      analogWrite: () => {},
+      digitalRead: () => false,
+      analogReadVoltage: () => 0,
+      onSerialBegin: () => {},
+      onSerialOutput: () => {},
+      onDiagnostic: (d) => run2Diags.push(d.message),
+    });
+    await new Promise((res) => setTimeout(res, 50));
+    assert.equal(run1Triggered, false, "Run #1 should be aborted before invoking digitalWrite");
+    assert.equal(runner.isRunning(), true, "Run #2 must remain running");
+    assert.equal(run2Diags.length, 0);
+  } finally {
+    runner.stop();
+  }
+  assert.equal(runner.activeTimerCount(), 0);
+});
+
+test("MCU tone() / noTone() drive pin output, auto-stop on duration, and clean timers on stop()", async () => {
+  // 1. tone(9, 1000) & noTone(9) toggle pin state and forward frequency
+  const pinModes: Record<string, string> = {};
+  const pinWrites: Array<{ pin: string; high: boolean }> = [];
+  const toneEvents: Array<{ pin: string; freq: number }> = [];
+  const noToneEvents: string[] = [];
+  const runner = new McuExecutionRunner();
+
+  const manualSketch = `
+void setup() {
+  tone(9, 1000);
+  delay(20);
+  noTone(9);
+}
+void loop() {
+  delay(80);
+}
+`;
+  try {
+    const res = runner.start(manualSketch, "arduino-uno", {
+      setPinMode: (p, m) => { pinModes[p] = m; },
+      digitalWrite: (p, h) => { pinWrites.push({ pin: p, high: h }); },
+      analogWrite: () => {},
+      digitalRead: () => false,
+      analogReadVoltage: () => 0,
+      onTone: (p, f) => { toneEvents.push({ pin: p, freq: f }); },
+      onNoTone: (p) => { noToneEvents.push(p); },
+      onSerialBegin: () => {},
+      onSerialOutput: () => {},
+      onDiagnostic: (d) => { throw new Error(`Unexpected diagnostic: ${d.message}`); },
+    });
+    assert.equal(res.ok, true);
+    await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    runner.stop();
+  }
+  assert.equal(pinModes.d9, "OUTPUT");
+  assert.deepEqual(pinWrites, [
+    { pin: "d9", high: true },
+    { pin: "d9", high: false },
+  ]);
+  assert.deepEqual(toneEvents, [{ pin: "d9", freq: 1000 }]);
+  assert.deepEqual(noToneEvents, ["d9"]);
+  assert.equal(runner.activeTimerCount(), 0);
+
+  // 2. tone(9, 1000, 50) auto-turns off after ~50ms
+  const durWrites: Array<{ pin: string; high: boolean }> = [];
+  const durNoTones: string[] = [];
+  try {
+    const res = runner.start(
+      `void setup() { tone(9, 1000, 50); }\nvoid loop() { delay(200); }`,
+      "arduino-uno",
+      {
+        setPinMode: () => {},
+        digitalWrite: (p, h) => { durWrites.push({ pin: p, high: h }); },
+        analogWrite: () => {},
+        digitalRead: () => false,
+        analogReadVoltage: () => 0,
+        onNoTone: (p) => { durNoTones.push(p); },
+        onSerialBegin: () => {},
+        onSerialOutput: () => {},
+        onDiagnostic: (d) => { throw new Error(`Unexpected diagnostic: ${d.message}`); },
+      }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(durWrites[0]?.high, true);
+    await new Promise((r) => setTimeout(r, 95));
+  } finally {
+    runner.stop();
+  }
+  assert.deepEqual(durWrites, [
+    { pin: "d9", high: true },
+    { pin: "d9", high: false },
+  ]);
+  assert.deepEqual(durNoTones, ["d9"]);
+  assert.equal(runner.activeTimerCount(), 0);
+
+  // 3. stop() before duration expires clears tone timer cleanly without ghost writes
+  const cancelWrites: Array<{ pin: string; high: boolean }> = [];
+  const resCancel = runner.start(
+    `void setup() { tone(9, 1000, 60); }\nvoid loop() { delay(200); }`,
+    "arduino-uno",
+    {
+      setPinMode: () => {},
+      digitalWrite: (p, h) => { cancelWrites.push({ pin: p, high: h }); },
+      analogWrite: () => {},
+      digitalRead: () => false,
+      analogReadVoltage: () => 0,
+      onSerialBegin: () => {},
+      onSerialOutput: () => {},
+      onDiagnostic: () => {},
+    }
+  );
+  assert.equal(resCancel.ok, true);
+  assert.equal(cancelWrites.length, 1);
+  assert.ok(runner.activeTimerCount() >= 1);
+  runner.stop();
+  assert.equal(runner.activeTimerCount(), 0);
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(cancelWrites.length, 1, "No ghost noTone write should fire after stop()");
+
+  // 4. Reject INPUT-only pin on tone()
+  const badPinRes = verifySketch(`void setup() { tone(A0, 1000); } void loop() {}`, "arduino-uno");
+  assert.equal(badPinRes.ok, false);
+  assert.ok(badPinRes.errors.some((e) => e.message.includes("INPUT")));
+});
+
+test("MCU verifySketch warns for unsupported #include headers and allows built-in headers", () => {
+  const unsupported = verifySketch(
+    `#include <DHT.h>
+#include "LiquidCrystal.h"
+// #include <CommentedLib.h>
+void setup() {}
+void loop() {}`,
+    "arduino-uno"
+  );
+  assert.equal(unsupported.ok, true, "Unsupported include should be a non-blocking warning");
+  assert.equal(unsupported.warnings.length, 2);
+  assert.ok(unsupported.warnings[0].message.includes("DHT.h"));
+  assert.ok(unsupported.warnings[1].message.includes("LiquidCrystal.h"));
+
+  const allowed = verifySketch(
+    `#include <Arduino.h>
+#include <Servo.h>
+#include <WiFi.h>
+void setup() {}
+void loop() {}`,
+    "esp32-devkit"
+  );
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.warnings.length, 0);
+});
+
+test("Arduino Uno pinMode(2, OUTPUT) reports friendly error listing available pins", () => {
+  const res = verifySketch(
+    `void setup() { pinMode(2, OUTPUT); }
+void loop() {}`,
+    "arduino-uno"
+  );
+  assert.equal(res.ok, false);
+  assert.ok(
+    res.errors.some(
+      (e) =>
+        e.message.includes("Pin 2") &&
+        e.message.includes("tidak tersedia") &&
+        e.message.includes("D3, D5–D13, A0–A3")
+    ),
+    `Expected friendly Uno pin error, got: ${res.errors.map((e) => e.message).join(" | ")}`
+  );
+});
+
+test("End-to-end tone(9, 1000, 5000) on Uno D9 activates Buzzer in MNA solver and Stop restores OFF state", () => {
+  const uno: PlacedComponent = {
+    id: "uno-tone",
+    type: "arduino-uno",
+    x: 0,
+    y: 0,
+    rotation: 0,
+    label: "UNO R3",
+    props: { enabled: true, pwmDuty: 0.5, gpioOutputs: { d13: true } },
+  };
+  const buzz: PlacedComponent = {
+    id: "buzz-tone",
+    type: "buzzer",
+    x: 320,
+    y: 0,
+    rotation: 0,
+    label: "Buzzer",
+    props: {},
+  };
+  const wires: Wire[] = [
+    {
+      id: "w-tone-pos",
+      color: "#EF4444",
+      from: { kind: "pin", componentId: uno.id, pinId: "d9" },
+      to: { kind: "pin", componentId: buzz.id, pinId: "pos" },
+    },
+    {
+      id: "w-tone-neg",
+      color: "#111827",
+      from: { kind: "pin", componentId: uno.id, pinId: "gnd" },
+      to: { kind: "pin", componentId: buzz.id, pinId: "neg" },
+    },
+  ];
+
+  // Pre-run snapshot state (default Uno pwmDuty 0.5 loaded by 250 Ohm buzzer => < 2.5V => OFF)
+  const simBefore = simulateCircuit([uno, buzz], wires, "VDC", true);
+  assert.equal(simBefore.buzzerStates[buzz.id]?.active, false);
+
+  // Active tone(9, 1000, 5000) drives d9 HIGH (pwmDuty 1) => > 2.5V => Buzzer ON
+  const unoToneOn: PlacedComponent = {
+    ...uno,
+    props: {
+      ...uno.props,
+      gpioModes: { d9: "OUTPUT" },
+      gpioOutputs: { ...uno.props.gpioOutputs, d9: true },
+      pwmDuty: 1,
+    },
+  };
+  const simOn = simulateCircuit([unoToneOn, buzz], wires, "VDC", true);
+  assert.equal(simOn.buzzerStates[buzz.id]?.active, true);
+  assert.ok((simOn.buzzerStates[buzz.id]?.voltage ?? 0) >= 2.5);
+
+  // Stop restores pre-run snapshot => Buzzer OFF immediately
+  const simAfterStop = simulateCircuit([uno, buzz], wires, "VDC", true);
+  assert.equal(simAfterStop.buzzerStates[buzz.id]?.active, false);
+});
+
+test("Smart Hard Cap stops pure spin loop with friendly line error while allowing polling and bare loop()", async () => {
+  const runner = new McuExecutionRunner();
+
+  // 1. Pure spin loop in setup() auto-stops with friendly Indonesian message and exact line number
+  const spinDiags: Array<{ line: number; message: string }> = [];
+  const spinSketch = `void setup() {
+  Serial.begin(9600);
+  while (true) {}
+}
+void loop() {}`;
+  const resSpin = runner.start(
+    spinSketch,
+    "arduino-uno",
+    {
+      setPinMode: () => {},
+      digitalWrite: () => {},
+      analogWrite: () => {},
+      digitalRead: () => false,
+      analogReadVoltage: () => 0,
+      onSerialBegin: () => {},
+      onSerialOutput: () => {},
+      onDiagnostic: (d) => spinDiags.push({ line: d.line, message: d.message }),
+    },
+    { maxConsecutiveSpinTicks: 500 }
+  );
+  assert.equal(resSpin.ok, true);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(runner.isRunning(), false, "Pure spin loop must auto-stop cleanly");
+  assert.equal(runner.activeTimerCount(), 0);
+  assert.equal(spinDiags.length, 1);
+  assert.equal(spinDiags[0].line, 3, "Diagnostic line must point to the while (true) {} line");
+  assert.ok(spinDiags[0].message.includes("Baris 3:"));
+  assert.ok(spinDiags[0].message.includes("infinite loop"));
+
+  // 2. Button polling while (digitalRead(7) == LOW) {} must NOT trigger false auto-stop
+  let pin7Reads = 0;
+  const pollOut: string[] = [];
+  const pollDiags: string[] = [];
+  const pollSketch = `void setup() {
+  pinMode(7, INPUT_PULLUP);
+  while (digitalRead(7) == LOW) {}
+  Serial.println("RELEASED");
+}
+void loop() {
+  delay(50);
+}`;
+  try {
+    const resPoll = runner.start(
+      pollSketch,
+      "arduino-uno",
+      {
+        setPinMode: () => {},
+        digitalWrite: () => {},
+        analogWrite: () => {},
+        digitalRead: () => {
+          pin7Reads += 1;
+          return pin7Reads > 80;
+        },
+        analogReadVoltage: () => 0,
+        onSerialBegin: () => {},
+        onSerialOutput: (t) => pollOut.push(t),
+        onDiagnostic: (d) => pollDiags.push(d.message),
+      },
+      { maxConsecutiveSpinTicks: 25 }
+    );
+    assert.equal(resPoll.ok, true);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(runner.isRunning(), true, "Polling loop must keep running without false auto-stop");
+    assert.equal(pollDiags.length, 0);
+    assert.ok(pin7Reads > 80);
+    assert.equal(pollOut.join(""), "RELEASED\n");
+  } finally {
+    runner.stop();
+  }
+
+  // 3. Bare loop() calling digitalWrite without delay() stays running across cycles
+  let writeCount = 0;
+  const loopDiags: string[] = [];
+  const bareLoopSketch = `void setup() {}
+void loop() {
+  digitalWrite(13, HIGH);
+}`;
+  try {
+    const resLoop = runner.start(
+      bareLoopSketch,
+      "arduino-uno",
+      {
+        setPinMode: () => {},
+        digitalWrite: () => {
+          writeCount += 1;
+        },
+        analogWrite: () => {},
+        digitalRead: () => false,
+        analogReadVoltage: () => 0,
+        onSerialBegin: () => {},
+        onSerialOutput: () => {},
+        onDiagnostic: (d) => loopDiags.push(d.message),
+      },
+      { maxConsecutiveSpinTicks: 2 }
+    );
+    assert.equal(resLoop.ok, true);
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(runner.isRunning(), true, "Bare loop() must stay running");
+    assert.equal(loopDiags.length, 0);
+    assert.ok(writeCount >= 3, `Expected at least 3 loop() writes, got ${writeCount}`);
+  } finally {
+    runner.stop();
+  }
+  assert.equal(runner.activeTimerCount(), 0);
+});
+
+test("Paket A mission validators: 1.02 switch OFF, 1.03 tag, 3.01 diode series, 4.01 D9, 4.02 active sketch, 4.03 GPIO18 + 330 Ohm", () => {
+  // 1.02: Switch is currently OFF when Uji Rangkaian is clicked, probes on LED => must PASS
+  const q12 = QUESTS.find((q) => q.id === "q1-2-saklar-kendali")!;
+  const p12Base = q12.createStarterProject();
+  const psu12 = p12Base.components.find((c) => c.type === "dc-supply")!;
+  const avo12 = p12Base.components.find((c) => c.type === "avo-probe")!;
+  const p12Comps: PlacedComponent[] = [
+    ...p12Base.components,
+    { id: "sw12", type: "slide-switch", x: 300, y: 100, rotation: 0, props: { isClosed: false } },
+    { id: "r12", type: "resistor", x: 380, y: 100, rotation: 0, props: { resistance: 220 } },
+    { id: "l12", type: "led", x: 480, y: 100, rotation: 0, props: { ledColor: "merah" } },
+  ];
+  const p12Wires: Wire[] = [
+    { id: "w1", color: "#EF4444", from: { kind: "pin", componentId: psu12.id, pinId: "pos" }, to: { kind: "pin", componentId: "sw12", pinId: "p1" } },
+    { id: "w2", color: "#F59E0B", from: { kind: "pin", componentId: "sw12", pinId: "p2" }, to: { kind: "pin", componentId: "r12", pinId: "p1" } },
+    { id: "w3", color: "#F59E0B", from: { kind: "pin", componentId: "r12", pinId: "p2" }, to: { kind: "pin", componentId: "l12", pinId: "a" } },
+    { id: "w4", color: "#111827", from: { kind: "pin", componentId: "l12", pinId: "k" }, to: { kind: "pin", componentId: psu12.id, pinId: "neg" } },
+    { id: "w5", color: "#DC2626", from: { kind: "pin", componentId: avo12.id, pinId: "red" }, to: { kind: "pin", componentId: "l12", pinId: "a" } },
+    { id: "w6", color: "#111827", from: { kind: "pin", componentId: avo12.id, pinId: "black" }, to: { kind: "pin", componentId: "l12", pinId: "k" } },
+  ];
+  const res12Pass = validateQuestCircuit(q12, { ...p12Base, components: p12Comps, wires: p12Wires }, "VDC");
+  assert.equal(res12Pass.passed, true, "1.02 must pass even if switch is currently OFF when probes are connected");
+  const res12NoProbe = validateQuestCircuit(q12, { ...p12Base, components: p12Comps, wires: p12Wires.slice(0, 4) }, "VDC");
+  assert.equal(res12NoProbe.passed, false, "1.02 must still fail if Avometer probes are disconnected");
+
+  // 1.03: recommendedComponents includes both resistor and led
+  const q13 = QUESTS.find((q) => q.id === "q1-3-debug-led")!;
+  assert.ok(q13.recommendedComponents.includes("resistor"));
+  assert.ok(q13.recommendedComponents.includes("led"));
+
+  // 3.01: Idle diode on breadboard must FAIL (no false pass), series diode must PASS
+  const q31 = QUESTS.find((q) => q.id === "q3-1-dioda-penyearah")!;
+  const p31Base = q31.createStarterProject();
+  const psu31 = p31Base.components.find((c) => c.type === "dc-supply")!;
+  const p31Comps: PlacedComponent[] = [
+    ...p31Base.components,
+    { id: "d31", type: "diode-1n4007", x: 352, y: 224, rotation: 0, props: {} },
+    { id: "r31", type: "resistor", x: 460, y: 20, rotation: 0, props: { resistance: 220 } },
+    { id: "l31", type: "led", x: 580, y: 20, rotation: 0, props: { ledColor: "merah" } },
+  ];
+  const p31BypassWires: Wire[] = [
+    { id: "wb1", color: "#EF4444", from: { kind: "pin", componentId: psu31.id, pinId: "pos" }, to: { kind: "pin", componentId: "r31", pinId: "p1" } },
+    { id: "wb2", color: "#F59E0B", from: { kind: "pin", componentId: "r31", pinId: "p2" }, to: { kind: "pin", componentId: "l31", pinId: "a" } },
+    { id: "wb3", color: "#111827", from: { kind: "pin", componentId: "l31", pinId: "k" }, to: { kind: "pin", componentId: psu31.id, pinId: "neg" } },
+  ];
+  const res31Cheat = validateQuestCircuit(q31, { ...p31Base, components: p31Comps, wires: p31BypassWires }, "VDC");
+  assert.equal(res31Cheat.passed, false, "3.01 must reject idle diode not carrying forward current");
+  const p31SeriesWires: Wire[] = [
+    { id: "ws1", color: "#EF4444", from: { kind: "pin", componentId: psu31.id, pinId: "pos" }, to: { kind: "pin", componentId: "d31", pinId: "a" } },
+    { id: "ws2", color: "#F59E0B", from: { kind: "pin", componentId: "d31", pinId: "k" }, to: { kind: "pin", componentId: "r31", pinId: "p1" } },
+    { id: "ws3", color: "#F59E0B", from: { kind: "pin", componentId: "r31", pinId: "p2" }, to: { kind: "pin", componentId: "l31", pinId: "a" } },
+    { id: "ws4", color: "#111827", from: { kind: "pin", componentId: "l31", pinId: "k" }, to: { kind: "pin", componentId: psu31.id, pinId: "neg" } },
+  ];
+  const res31Valid = validateQuestCircuit(q31, { ...p31Base, components: p31Comps, wires: p31SeriesWires }, "VDC");
+  assert.equal(res31Valid.passed, true, "3.01 must pass when diode conducts forward current in series");
+
+  // 4.01: LED driven by Arduino Uno D9~ must PASS
+  const q41 = QUESTS.find((q) => q.id === "q4-1-arduino-led")!;
+  const p41Base = q41.createStarterProject();
+  const uno41 = p41Base.components.find((c) => c.type === "arduino-uno")!;
+  const p41Comps: PlacedComponent[] = [
+    ...p41Base.components,
+    { id: "r41", type: "resistor", x: 100, y: 80, rotation: 0, props: { resistance: 220 } },
+    { id: "l41", type: "led", x: 200, y: 80, rotation: 0, props: { ledColor: "merah" } },
+  ];
+  const p41Wires: Wire[] = [
+    { id: "w41-1", color: "#3B82F6", from: { kind: "pin", componentId: uno41.id, pinId: "d9" }, to: { kind: "pin", componentId: "r41", pinId: "p1" } },
+    { id: "w41-2", color: "#F59E0B", from: { kind: "pin", componentId: "r41", pinId: "p2" }, to: { kind: "pin", componentId: "l41", pinId: "a" } },
+    { id: "w41-3", color: "#111827", from: { kind: "pin", componentId: "l41", pinId: "k" }, to: { kind: "pin", componentId: uno41.id, pinId: "gnd" } },
+  ];
+  const res41 = validateQuestCircuit(q41, { ...p41Base, components: p41Comps, wires: p41Wires }, "VDC");
+  assert.equal(res41.passed, true, "4.01 must pass when LED is connected to Arduino Uno D9~");
+
+  // 4.02: Servo PWM must PASS even if running MCU sketch set pwmOutputs.d9 / gpioModes.d9 without mutating live props
+  const q42 = QUESTS.find((q) => q.id === "q4-2-arduino-servo-pwm")!;
+  const p42Base = q42.createStarterProject();
+  const uno42 = p42Base.components.find((c) => c.type === "arduino-uno")!;
+  const servo42 = p42Base.components.find((c) => c.type === "servo-sg90")!;
+  uno42.props.pwmOutputs = { d9: 0.99 };
+  uno42.props.gpioModes = { d9: "INPUT" };
+  const p42Wires: Wire[] = [
+    { id: "w42-1", color: "#EF4444", from: { kind: "pin", componentId: uno42.id, pinId: "v5" }, to: { kind: "pin", componentId: servo42.id, pinId: "vcc" } },
+    { id: "w42-2", color: "#111827", from: { kind: "pin", componentId: uno42.id, pinId: "gnd" }, to: { kind: "pin", componentId: servo42.id, pinId: "gnd" } },
+    { id: "w42-3", color: "#F59E0B", from: { kind: "pin", componentId: uno42.id, pinId: "d9" }, to: { kind: "pin", componentId: servo42.id, pinId: "sig" } },
+  ];
+  const res42 = validateQuestCircuit(q42, { ...p42Base, wires: p42Wires }, "VDC");
+  assert.equal(res42.passed, true, "4.02 must pass even when pwmOutputs.d9/gpioModes.d9 were set by active sketch");
+  assert.equal(uno42.props.pwmOutputs?.d9, 0.99, "4.02 validator must not mutate live user props");
+  assert.equal(uno42.props.gpioModes?.d9, "INPUT");
+
+  // 4.03: ESP32 LDR + RGB Green channel (Vf=3.0V) with 330 Ohm on GPIO18 must PASS
+  const q43 = QUESTS.find((q) => q.id === "q4-3-esp32-ldr-rgb")!;
+  const p43Base = q43.createStarterProject();
+  const esp43 = p43Base.components.find((c) => c.type === "esp32-devkit")!;
+  const p43Comps: PlacedComponent[] = [
+    ...p43Base.components,
+    { id: "r43-div", type: "resistor", x: 100, y: 60, rotation: 0, props: { resistance: 10_000 } },
+    { id: "ldr43", type: "ldr", x: 200, y: 60, rotation: 0, props: { lightLevel: 0.5 } },
+    { id: "r43-rgb", type: "resistor", x: 100, y: 140, rotation: 0, props: { resistance: 330 } },
+    { id: "rgb43", type: "rgb-led", x: 200, y: 140, rotation: 0, props: {} },
+  ];
+  const p43Wires: Wire[] = [
+    { id: "w43-1", color: "#EF4444", from: { kind: "pin", componentId: esp43.id, pinId: "v33" }, to: { kind: "pin", componentId: "r43-div", pinId: "p1" } },
+    { id: "w43-2", color: "#F59E0B", from: { kind: "pin", componentId: "r43-div", pinId: "p2" }, to: { kind: "pin", componentId: "ldr43", pinId: "p1" } },
+    { id: "w43-3", color: "#F59E0B", from: { kind: "pin", componentId: "ldr43", pinId: "p1" }, to: { kind: "pin", componentId: esp43.id, pinId: "gpio32" } },
+    { id: "w43-4", color: "#111827", from: { kind: "pin", componentId: "ldr43", pinId: "p2" }, to: { kind: "pin", componentId: esp43.id, pinId: "gnd" } },
+    { id: "w43-5", color: "#10B981", from: { kind: "pin", componentId: esp43.id, pinId: "gpio18" }, to: { kind: "pin", componentId: "r43-rgb", pinId: "p1" } },
+    { id: "w43-6", color: "#10B981", from: { kind: "pin", componentId: "r43-rgb", pinId: "p2" }, to: { kind: "pin", componentId: "rgb43", pinId: "g" } },
+    { id: "w43-7", color: "#111827", from: { kind: "pin", componentId: "rgb43", pinId: "k" }, to: { kind: "pin", componentId: esp43.id, pinId: "gnd" } },
+  ];
+  const res43 = validateQuestCircuit(q43, { ...p43Base, components: p43Comps, wires: p43Wires }, "VDC");
+  assert.equal(res43.passed, true, "4.03 must pass using GPIO18 and 330 Ohm on RGB Green channel");
+});
+
+test("safetyChecker detects direct 5V/3V3 -> GND short circuits on Arduino Uno and ESP32 without false positives", () => {
+  const uno: PlacedComponent = {
+    id: "uno-sc",
+    type: "arduino-uno",
+    x: 0,
+    y: 0,
+    rotation: 0,
+    label: "UNO R3",
+    props: { enabled: true },
+  };
+  const esp: PlacedComponent = {
+    id: "esp-sc",
+    type: "esp32-devkit",
+    x: 0,
+    y: 0,
+    rotation: 0,
+    label: "ESP32",
+    props: { enabled: true },
+  };
+
+  // Uno 5V -> GND short
+  const simUno5v = simulateCircuit(
+    [uno],
+    [{ id: "w1", color: "#EF4444", from: { kind: "pin", componentId: uno.id, pinId: "v5" }, to: { kind: "pin", componentId: uno.id, pinId: "gnd" } }],
+    "VDC",
+    true
+  );
+  assert.ok(simUno5v.diagnostics.some((d) => d.code === "SHORT_CIRCUIT"), "Uno 5V -> GND must trigger SHORT_CIRCUIT");
+
+  // Uno 3.3V -> GND short
+  const simUno33 = simulateCircuit(
+    [uno],
+    [{ id: "w2", color: "#EF4444", from: { kind: "pin", componentId: uno.id, pinId: "v33" }, to: { kind: "pin", componentId: uno.id, pinId: "gnd_top" } }],
+    "VDC",
+    true
+  );
+  assert.ok(simUno33.diagnostics.some((d) => d.code === "SHORT_CIRCUIT"), "Uno 3.3V -> GND must trigger SHORT_CIRCUIT");
+
+  // ESP32 3V3 -> GND short
+  const simEsp33 = simulateCircuit(
+    [esp],
+    [{ id: "w3", color: "#EF4444", from: { kind: "pin", componentId: esp.id, pinId: "v33" }, to: { kind: "pin", componentId: esp.id, pinId: "gnd" } }],
+    "VDC",
+    true
+  );
+  assert.ok(simEsp33.diagnostics.some((d) => d.code === "SHORT_CIRCUIT"), "ESP32 3V3 -> GND must trigger SHORT_CIRCUIT");
+
+  // ESP32 5V (vin) -> GND short
+  const simEsp5v = simulateCircuit(
+    [esp],
+    [{ id: "w4", color: "#EF4444", from: { kind: "pin", componentId: esp.id, pinId: "vin" }, to: { kind: "pin", componentId: esp.id, pinId: "gnd_top" } }],
+    "VDC",
+    true
+  );
+  assert.ok(simEsp5v.diagnostics.some((d) => d.code === "SHORT_CIRCUIT"), "ESP32 5V -> GND must trigger SHORT_CIRCUIT");
+
+  // Normal 220 Ohm resistor load on Uno 5V -> GND must NOT trigger SHORT_CIRCUIT
+  const resSafe: PlacedComponent = {
+    id: "r-safe",
+    type: "resistor",
+    x: 300,
+    y: 0,
+    rotation: 0,
+    props: { resistance: 220 },
+  };
+  const simNormal = simulateCircuit(
+    [uno, resSafe],
+    [
+      { id: "wn1", color: "#EF4444", from: { kind: "pin", componentId: uno.id, pinId: "v5" }, to: { kind: "pin", componentId: resSafe.id, pinId: "p1" } },
+      { id: "wn2", color: "#111827", from: { kind: "pin", componentId: resSafe.id, pinId: "p2" }, to: { kind: "pin", componentId: uno.id, pinId: "gnd" } },
+    ],
+    "VDC",
+    true
+  );
+  assert.equal(simNormal.diagnostics.some((d) => d.code === "SHORT_CIRCUIT"), false, "Normal 220 Ohm load must not trigger SHORT_CIRCUIT");
+});
+
+test("URL navigation helper parses and serializes catalog, sandbox, valid quest, and invalid quest fallback safely", () => {
+  // 1. Catalog (default root)
+  assert.deepEqual(parseAppRouteFromSearch(""), {
+    appMode: "campaign",
+    questId: null,
+    needsCanonicalize: false,
+  });
+  assert.equal(buildAppRouteUrl("campaign", null), "/");
+  assert.equal(buildAppRouteUrl("campaign", "q1-1-led-aman", "/", "?mode=quest&id=q1-1-led-aman"), "/");
+
+  // 2. Sandbox / Lab Bebas
+  assert.deepEqual(parseAppRouteFromSearch("?mode=sandbox"), {
+    appMode: "free-lab",
+    questId: null,
+    needsCanonicalize: false,
+  });
+  assert.equal(buildAppRouteUrl("free-lab", null), "/?mode=sandbox");
+  assert.equal(
+    parseAppRouteFromSearch("?mode=sandbox&id=stray").needsCanonicalize,
+    true
+  );
+
+  // 3. Valid quest
+  assert.deepEqual(parseAppRouteFromSearch("?mode=quest&id=q1-2-saklar-kendali"), {
+    appMode: "quest",
+    questId: "q1-2-saklar-kendali",
+    needsCanonicalize: false,
+  });
+  assert.equal(
+    buildAppRouteUrl("quest", "q1-2-saklar-kendali"),
+    "/?mode=quest&id=q1-2-saklar-kendali"
+  );
+
+  // 4. Invalid/missing quest id or unknown mode -> safe fallback to catalog + needsCanonicalize
+  assert.deepEqual(parseAppRouteFromSearch("?mode=quest&id=tidak-ada-999"), {
+    appMode: "campaign",
+    questId: null,
+    needsCanonicalize: true,
+  });
+  assert.deepEqual(parseAppRouteFromSearch("?mode=quest"), {
+    appMode: "campaign",
+    questId: null,
+    needsCanonicalize: true,
+  });
+  assert.deepEqual(parseAppRouteFromSearch("?mode=unknown"), {
+    appMode: "campaign",
+    questId: null,
+    needsCanonicalize: true,
+  });
+  assert.equal(buildAppRouteUrl("quest", "tidak-ada-999"), "/");
+
+  // 5. Preserves unrelated query params
+  assert.equal(
+    buildAppRouteUrl("free-lab", null, "/", "?utm_source=demo"),
+    "/?utm_source=demo&mode=sandbox"
+  );
+  assert.equal(
+    buildAppRouteUrl("campaign", null, "/", "?utm_source=demo&mode=sandbox"),
+    "/?utm_source=demo"
+  );
+});
+
+test("Ghost wires mark connected even when MCU or Servo pins sit directly over breadboard holes", () => {
+  const q42 = QUESTS.find((q) => q.id === "q4-2-arduino-servo-pwm")!;
+  const starter = q42.createStarterProject();
+  const bb = starter.components.find((c) => c.type === "breadboard-400")!;
+  const uno = starter.components.find((c) => c.type === "arduino-uno")!;
+  const servo = starter.components.find((c) => c.type === "servo-sg90")!;
+
+  // Place both Arduino Uno R3 and Servo SG90 directly overlapping breadboard holes (like user screenshot)
+  const overlappedComps = starter.components.map((c) => {
+    if (c.id === uno.id) return { ...c, x: bb.x - 16, y: bb.y + 80 };
+    if (c.id === servo.id) return { ...c, x: bb.x + 176, y: bb.y + 48 };
+    return c;
+  });
+
+  const wires: Wire[] = [
+    {
+      id: "w-sig",
+      color: "#F59E0B",
+      from: { kind: "pin", componentId: uno.id, pinId: "d9" },
+      to: { kind: "pin", componentId: servo.id, pinId: "sig" },
+    },
+    {
+      id: "w-gnd-top",
+      color: "#111827",
+      from: { kind: "pin", componentId: uno.id, pinId: "gnd_top" },
+      to: { kind: "hole", breadboardId: bb.id, holeId: "tm2" },
+    },
+  ];
+
+  const resolved = resolveQuestBlueprintGhostWires(q42.id, overlappedComps, wires);
+  const sigGhost = resolved.find((g) => g.id === "q42-d9-sig");
+  const gndGhost = resolved.find((g) => g.id === "q42-gnd-tm");
+  assert.equal(sigGhost?.connected, true, "D9~ -> Servo SIG ghost wire must clear when pins overlap breadboard holes");
+  assert.equal(gndGhost?.connected, true, "GND -> TM2 ghost wire must clear when connected via gnd_top");
+});
+
+test("Ghost Integrity Guard across all 13 missions: consistent parts, breadboard-overlap wire clearing, switch/button equivalence & guide arrows", () => {
+  assert.equal(QUESTS.length, 13, "Expected all 13 missions to be audited");
+
+  for (const quest of QUESTS) {
+    assert.ok(
+      quest.id in QUEST_GHOST_BLUEPRINTS,
+      `Missing QUEST_GHOST_BLUEPRINTS entry for ${quest.id}`
+    );
+    const bpItems = QUEST_GHOST_BLUEPRINTS[quest.id];
+    const wireSpecs = QUEST_GHOST_WIRES[quest.id] ?? [];
+    assert.ok(wireSpecs.length > 0, `Missing QUEST_GHOST_WIRES for ${quest.id}`);
+
+    const starter = quest.createStarterProject();
+    const bb = starter.components.find((c) => c.type === "breadboard-400")!;
+    const allowedTypes = new Set([
+      ...quest.recommendedComponents,
+      ...starter.components.map((c) => c.type),
+    ]);
+
+    // 1. Every ghost blueprint component must belong to starter or recommendedComponents (no stray LED/part)
+    for (const item of bpItems) {
+      assert.ok(
+        allowedTypes.has(item.type),
+        `Stray ghost component "${item.type}" in ${quest.id} is neither in starter nor recommendedComponents`
+      );
+    }
+
+    // 2. Even if off-board components (supply, avo, MCU, servo) are dragged over breadboard holes,
+    //    wiring every ghost wire must still mark 100% of ghost wires connected!
+    const overlappedComps: PlacedComponent[] = starter.components.map((c, idx) => {
+      if (
+        c.type === "dc-supply" ||
+        c.type === "avo-probe" ||
+        c.type === "arduino-uno" ||
+        c.type === "esp32-devkit" ||
+        c.type === "servo-sg90"
+      ) {
+        return { ...c, x: bb.x + 16 + idx * 32, y: bb.y + 48 };
+      }
+      return c;
+    });
+
+    const resolveEndpointToAnchor = (ep: GhostWireEndpoint): WireAnchor => {
+      if (ep.kind === "hole") {
+        return { kind: "hole", breadboardId: bb.id, holeId: ep.holeId };
+      }
+      const comp = overlappedComps.find((c) => c.type === ep.componentType);
+      assert.ok(comp, `Component ${ep.componentType} not found in ${quest.id}`);
+      return { kind: "pin", componentId: comp.id, pinId: ep.pinId };
+    };
+
+    const allWires: Wire[] = wireSpecs.map((spec) => ({
+      id: `ov-${spec.id}`,
+      color: spec.color,
+      from: resolveEndpointToAnchor(spec.from),
+      to: resolveEndpointToAnchor(spec.to),
+    }));
+
+    const resolvedOverlapped = resolveQuestBlueprintGhostWires(
+      quest.id,
+      overlappedComps,
+      allWires
+    );
+    assert.equal(
+      resolvedOverlapped.length,
+      wireSpecs.length,
+      `Every ghost wire in ${quest.id} must resolve`
+    );
+    assert.ok(
+      resolvedOverlapped.every((gw) => gw.connected),
+      `Unresolved ghost wire in ${quest.id} when off-board components overlap breadboard: ${resolvedOverlapped
+        .filter((gw) => !gw.connected)
+        .map((gw) => gw.id)
+        .join(", ")}`
+    );
+  }
+
+  // 3. Slide-switch <-> push-button interchangeability in Bab 2 (e.g. q2-1-gerbang-not)
+  const q21 = QUESTS.find((q) => q.id === "q2-1-gerbang-not")!;
+  const q21Starter = q21.createStarterProject();
+  const q21WithSlideSwitch: PlacedComponent[] = [
+    ...q21Starter.components,
+    { id: "sw-alt", type: "slide-switch", x: 336, y: 192, rotation: 0, props: { isClosed: false } },
+  ];
+  const q21Ghosts = resolveQuestBlueprintGhosts(q21.id, q21WithSlideSwitch);
+  assert.equal(
+    q21Ghosts.some((g) => g.componentType === "push-button"),
+    false,
+    "Seated slide-switch must satisfy push-button input slot in Bab 2 ghost guide"
+  );
+
+  // 4. Unseated misplaced component must emit guiding arrow originating from its current position (not target)
+  const q11 = QUESTS.find((q) => q.id === "q1-1-led-aman")!;
+  const q11Starter = q11.createStarterProject();
+  const floatingResistor: PlacedComponent = {
+    id: "r-float",
+    type: "resistor",
+    x: 40,
+    y: 40,
+    rotation: 0,
+    props: { resistance: 220 },
+  };
+  const q11Ghosts = resolveQuestBlueprintGhosts(q11.id, [...q11Starter.components, floatingResistor]);
+  const resGhost = q11Ghosts.find((g) => g.componentType === "resistor");
+  assert.ok(resGhost, "Floating resistor should produce a move ghost target");
+  assert.ok(
+    Math.hypot(resGhost.fromCenterX - (resGhost.x + resGhost.width / 2), resGhost.fromCenterY - (resGhost.y + resGhost.height / 2)) > 50,
+    "Floating misplaced component must draw guiding arrow from its actual canvas center to the green ghost slot"
+  );
 });

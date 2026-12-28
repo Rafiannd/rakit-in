@@ -44,7 +44,7 @@ function base64UrlToBytes(b64url: string): Uint8Array {
   return bytes;
 }
 
-function isValidComponent(item: unknown): item is PlacedComponent {
+export function isValidComponent(item: unknown): item is PlacedComponent {
   if (!item || typeof item !== "object") return false;
   const c = item as Partial<PlacedComponent>;
   return (
@@ -58,7 +58,8 @@ function isValidComponent(item: unknown): item is PlacedComponent {
     Number.isFinite(c.y) &&
     (c.rotation === 0 || c.rotation === 90 || c.rotation === 180 || c.rotation === 270) &&
     typeof c.props === "object" &&
-    c.props !== null
+    c.props !== null &&
+    !Array.isArray(c.props)
   );
 }
 
@@ -66,15 +67,25 @@ function isValidAnchor(a: unknown): boolean {
   if (!a || typeof a !== "object") return false;
   const anchor = a as { kind?: string; componentId?: string; pinId?: string; breadboardId?: string; holeId?: string };
   if (anchor.kind === "pin") {
-    return typeof anchor.componentId === "string" && typeof anchor.pinId === "string";
+    return (
+      typeof anchor.componentId === "string" &&
+      anchor.componentId.length > 0 &&
+      typeof anchor.pinId === "string" &&
+      anchor.pinId.length > 0
+    );
   }
   if (anchor.kind === "hole") {
-    return typeof anchor.breadboardId === "string" && typeof anchor.holeId === "string";
+    return (
+      typeof anchor.breadboardId === "string" &&
+      anchor.breadboardId.length > 0 &&
+      typeof anchor.holeId === "string" &&
+      anchor.holeId.length > 0
+    );
   }
   return false;
 }
 
-function isValidWire(item: unknown): item is Wire {
+export function isValidWire(item: unknown): item is Wire {
   if (!item || typeof item !== "object") return false;
   const w = item as Partial<Wire>;
   return (
@@ -86,7 +97,61 @@ function isValidWire(item: unknown): item is Wire {
   );
 }
 
-function isValidNote(item: unknown): item is CanvasNote {
+function anchorReferencesValidComponent(
+  anchor: Wire["from"],
+  validComponentIds: Set<string>
+): boolean {
+  if (anchor.kind === "pin") {
+    return validComponentIds.has(anchor.componentId);
+  }
+  return validComponentIds.has(anchor.breadboardId);
+}
+
+/**
+ * Filters raw imported components and wires safely:
+ * keeps valid unique components first, then discards malformed or orphaned wires.
+ */
+export function sanitizeCircuitElements(
+  rawComponents: unknown[],
+  rawWires: unknown[]
+): {
+  components: PlacedComponent[];
+  wires: Wire[];
+  skippedComponents: number;
+  skippedWires: number;
+} {
+  const components: PlacedComponent[] = [];
+  const validIds = new Set<string>();
+  let skippedComponents = 0;
+
+  for (const item of rawComponents) {
+    if (!isValidComponent(item) || validIds.has(item.id)) {
+      skippedComponents += 1;
+      continue;
+    }
+    validIds.add(item.id);
+    components.push(item);
+  }
+
+  const wires: Wire[] = [];
+  let skippedWires = 0;
+
+  for (const item of rawWires) {
+    if (
+      !isValidWire(item) ||
+      !anchorReferencesValidComponent(item.from, validIds) ||
+      !anchorReferencesValidComponent(item.to, validIds)
+    ) {
+      skippedWires += 1;
+      continue;
+    }
+    wires.push(item);
+  }
+
+  return { components, wires, skippedComponents, skippedWires };
+}
+
+export function isValidNote(item: unknown): item is CanvasNote {
   if (!item || typeof item !== "object") return false;
   const n = item as Partial<CanvasNote>;
   return (

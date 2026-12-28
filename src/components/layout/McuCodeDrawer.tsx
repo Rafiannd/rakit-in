@@ -48,6 +48,7 @@ import {
 import { ICON_TAP, SNAPPY_SPRING, TACTILE_HOVER, TACTILE_TAP } from "@/lib/motion";
 import { useIsClient } from "@/lib/useIsClient";
 import { useCircuitStore } from "@/store/useCircuitStore";
+import { useQuestStore } from "@/store/useQuestStore";
 
 const CODE_STORAGE_PREFIX = "rakitin:mcu-code:v1:";
 const BAUD_STORAGE_KEY = "rakitin:mcu-baud:v1";
@@ -87,6 +88,7 @@ export function McuCodeDrawer() {
   const setCodeRunning = useCircuitStore((s) => s.setCodeRunning);
   const isMobileViewport = useCircuitStore((s) => s.isMobileViewport);
   const project = useCircuitStore((s) => s.project);
+  const appMode = useQuestStore((s) => s.appMode);
   const addComponent = useCircuitStore((s) => s.addComponent);
   const openCodeEditorForMcu = useCircuitStore((s) => s.openCodeEditorForMcu);
 
@@ -210,10 +212,25 @@ export function McuCodeDrawer() {
 
   useEffect(() => {
     return () => {
-      queueMicrotask(() => handleStop());
+      runnerRef.current?.stop();
+      preRunSnapshotRef.current = null;
+      queueMicrotask(() => {
+        setIsRunning(false);
+        setCodeRunning(false);
+      });
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id]);
+  }, [project.id, setCodeRunning]);
+
+  // Stop MCU runner immediately when navigating back to Campaign Hub (before exit animation unmounts)
+  useEffect(() => {
+    if (appMode !== "campaign") return;
+    runnerRef.current?.stop();
+    preRunSnapshotRef.current = null;
+    queueMicrotask(() => {
+      setIsRunning(false);
+      setCodeRunning(false);
+    });
+  }, [appMode, setCodeRunning]);
 
   // Auto-scroll serial monitor
   useEffect(() => {
@@ -341,13 +358,12 @@ export function McuCodeDrawer() {
       }
     }
 
+    const runProjectId = useCircuitStore.getState().project.id;
     const getLiveMcu = () => {
       if (!activeMcuId) return null;
-      return (
-        useCircuitStore
-          .getState()
-          .project.components.find((c) => c.id === activeMcuId) ?? null
-      );
+      const state = useCircuitStore.getState();
+      if (state.project.id !== runProjectId) return null;
+      return state.project.components.find((c) => c.id === activeMcuId) ?? null;
     };
 
     const runResult = getRunner().start(activeCode, activeBoard, {

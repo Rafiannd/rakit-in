@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowRight,
   CheckCircle2,
@@ -123,6 +123,15 @@ export function CampaignHub() {
   const [progressModalOpen, setProgressModalOpen] = useState(false);
   const [selectedTab, setSelectedTab] = useState<ChapterTab | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [isNarrowViewport, setIsNarrowViewport] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 639px)");
+    const sync = () => setIsNarrowViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
   const [previewQuest, setPreviewQuest] = useState<QuestDefinition | null>(
     null
   );
@@ -651,6 +660,7 @@ export function CampaignHub() {
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
+                    aria-label={`${tab.label}, ${tabDone} dari ${tabQuests.length} selesai`}
                     whileTap={TACTILE_TAP}
                     onClick={() => setSelectedTab(tab.id)}
                     className={`g-btn relative inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 font-mono text-[11px] font-bold tracking-wider uppercase sm:rounded-full sm:px-3.5 sm:text-xs ${
@@ -667,7 +677,7 @@ export function CampaignHub() {
                       />
                     )}
                     <span className="relative z-10 flex items-center justify-center gap-1.5">
-                      <span className="truncate">{tab.label}</span>
+                      <span className="truncate">{tab.label}</span>{" "}
                       <span
                         className={`shrink-0 rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold ${
                           allTabDone
@@ -718,8 +728,9 @@ export function CampaignHub() {
                         className="absolute inset-0 rounded-xl bg-[#202124]/92 shadow-2xs sm:rounded-full dark:bg-[#E8EAED]/92"
                       />
                     )}
-                    <span className="relative z-10 sm:hidden">{chip.mobileLabel}</span>
-                    <span className="relative z-10 hidden sm:inline">{chip.label}</span>
+                    <span className="relative z-10">
+                      {isNarrowViewport ? chip.mobileLabel : chip.label}
+                    </span>
                   </motion.button>
                 );
               })}

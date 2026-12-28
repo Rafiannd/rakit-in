@@ -50,3 +50,9 @@ next-env.d.ts
 
 # keep template committed
 !.env.example
+
+# local manual exports, scratch screenshots & Playwright reports
+/manual-export/
+foto_edit.png
+/playwright-report/
+/test-results/
