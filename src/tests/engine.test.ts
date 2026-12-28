@@ -26,8 +26,11 @@ import {
   useCircuitStore,
 } from "@/store/useCircuitStore";
 import {
+  parseTutorInlineNodes,
   parseTutorMathSegments,
+  parseTutorRichBlocks,
   renderLatexToHtml,
+  type TutorInlineNode,
 } from "@/lib/tutorMath";
 import { shouldAutoOpenPlacementGuide } from "@/store/useQuestStore";
 import { buildCircuitSummaryText } from "@/lib/circuitSummary";
@@ -2605,6 +2608,33 @@ test("C4: KaTeX renders stacked fractions, offline CBM emits LaTeX formulas & re
   );
   assert.ok(codeErrorReply.includes("Baris 1"), "Offline CBM must report active MCU code error line");
   assert.ok(codeErrorReply.includes("Pin 2"), "Offline CBM must include active MCU code error details");
+
+  // Nested bold/italic wrapping inline KaTeX math must leave zero stray * or **
+  const flattenText = (nodes: TutorInlineNode[]): string =>
+    nodes
+      .map((n) => (n.type === "strong" || n.type === "em" ? flattenText(n.children) : n.content))
+      .join("");
+
+  const sample1 = parseTutorInlineNodes(
+    "2. **Atur Nilai Resistor:** Gunakan nilai yang aman seperti **$220\\ \\Omega$ atau $330\\ \\Omega$** untuk suplai $5\\ \\text{V}$."
+  );
+  assert.equal(flattenText(sample1).includes("*"), false, "Bold wrapping multiple inline KaTeX spans must not leak '*'");
+  assert.equal(
+    sample1.some(
+      (n) => n.type === "strong" && n.children.some((c) => c.type === "math-inline")
+    ),
+    true
+  );
+
+  const sample2 = parseTutorInlineNodes(
+    "3. **Hubungkan Jalur Positif ($+5\\text{V}$):**\n*Tarik kabel dari sumber **$+5\\text{V}$** ke anoda LED*"
+  );
+  assert.equal(flattenText(sample2).includes("*"), false, "Nested italic > bold > KaTeX must not leak '*'");
+  const richBlocks = parseTutorRichBlocks(
+    "2. **$220\\ \\Omega$ atau $330\\ \\Omega$**\n$$R = \\frac{5 - 2}{0.015}$$"
+  );
+  assert.equal(richBlocks.length, 2);
+  assert.equal(richBlocks[1].type, "math-block");
 });
 
 test("C5 & C6: Bab 4 rejects untouched starter skeleton/broken code, passes valid sketch; catalog chapters synced", () => {

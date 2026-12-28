@@ -23,8 +23,9 @@ import {
   TACTILE_TAP,
 } from "@/lib/motion";
 import {
-  parseTutorMathSegments,
+  parseTutorRichBlocks,
   renderLatexToHtml,
+  type TutorInlineNode,
 } from "@/lib/tutorMath";
 import { useIsClient } from "@/lib/useIsClient";
 import { useCircuitStore } from "@/store/useCircuitStore";
@@ -59,77 +60,74 @@ export function getQuickPromptsForContext(
   return ["LED mati?", "Rumus resistor LED", "Cara ukur Avometer"];
 }
 
-function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode {
-  // Safely render **bold**, *italic*, and `inline code` without dangerouslySetInnerHTML
-  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
-  const lines = text.split("\n");
-  return lines.map((line, lineIdx) => {
-    const parts = line.split(tokenRegex);
-    return (
-      <React.Fragment key={`${keyPrefix}-l-${lineIdx}`}>
-        {parts.map((part, pIdx) => {
-          if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-            return (
-              <strong key={pIdx} className="font-bold">
-                {part.slice(2, -2)}
-              </strong>
-            );
-          }
-          if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-            return (
-              <code
-                key={pIdx}
-                className="rounded bg-slate-200/80 px-1 py-0.5 font-mono text-xs dark:bg-slate-800"
-              >
-                {part.slice(1, -1)}
-              </code>
-            );
-          }
-          if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
-            return (
-              <em key={pIdx} className="italic">
-                {part.slice(1, -1)}
-              </em>
-            );
-          }
-          return <React.Fragment key={pIdx}>{part}</React.Fragment>;
-        })}
-        {lineIdx < lines.length - 1 && <br />}
-      </React.Fragment>
-    );
+function renderInlineNodes(
+  nodes: TutorInlineNode[],
+  keyPrefix: string
+): React.ReactNode {
+  return nodes.map((node, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (node.type) {
+      case "text":
+        return <React.Fragment key={key}>{node.content}</React.Fragment>;
+      case "code":
+        return (
+          <code
+            key={key}
+            className="rounded bg-slate-200/80 px-1 py-0.5 font-mono text-xs dark:bg-slate-800"
+          >
+            {node.content}
+          </code>
+        );
+      case "math-inline":
+        return (
+          <span
+            key={key}
+            data-tutor-math="inline"
+            className="inline-block align-middle"
+            dangerouslySetInnerHTML={{
+              __html: renderLatexToHtml(node.content, false),
+            }}
+          />
+        );
+      case "strong":
+        return (
+          <strong key={key} className="font-bold">
+            {renderInlineNodes(node.children, key)}
+          </strong>
+        );
+      case "em":
+        return (
+          <em key={key} className="italic">
+            {renderInlineNodes(node.children, key)}
+          </em>
+        );
+    }
   });
 }
 
 function renderFormattedText(text: string): React.ReactNode {
-  const segments = parseTutorMathSegments(text);
-  return segments.map((seg, idx) => {
-    if (seg.type === "math-block") {
+  const blocks = parseTutorRichBlocks(text);
+  return blocks.map((block, bIdx) => {
+    if (block.type === "math-block") {
       return (
         <div
-          key={`mb-${idx}`}
+          key={`mb-${bIdx}`}
           data-tutor-math="block"
           className="my-2 overflow-x-auto rounded-xl border border-[#DADCE0]/70 bg-[#F8FAFD] px-3 py-2 text-center dark:border-[#3C4043]/70 dark:bg-[#181A1D]"
           dangerouslySetInnerHTML={{
-            __html: renderLatexToHtml(seg.content, true),
-          }}
-        />
-      );
-    }
-    if (seg.type === "math-inline") {
-      return (
-        <span
-          key={`mi-${idx}`}
-          data-tutor-math="inline"
-          className="inline-block align-middle"
-          dangerouslySetInnerHTML={{
-            __html: renderLatexToHtml(seg.content, false),
+            __html: renderLatexToHtml(block.content, true),
           }}
         />
       );
     }
     return (
-      <React.Fragment key={`t-${idx}`}>
-        {renderInlineMarkdown(seg.content, `t-${idx}`)}
+      <React.Fragment key={`tb-${bIdx}`}>
+        {block.lines.map((lineNodes, lIdx) => (
+          <React.Fragment key={`tb-${bIdx}-l-${lIdx}`}>
+            {renderInlineNodes(lineNodes, `tb-${bIdx}-l-${lIdx}`)}
+            {lIdx < block.lines.length - 1 && <br />}
+          </React.Fragment>
+        ))}
       </React.Fragment>
     );
   });
