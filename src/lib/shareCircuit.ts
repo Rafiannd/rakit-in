@@ -101,6 +101,20 @@ function isValidAnchor(a: unknown): boolean {
   return false;
 }
 
+function isValidWaypoints(wp: unknown): boolean {
+  if (wp === undefined) return true;
+  if (!Array.isArray(wp) || wp.length > 32) return false;
+  return wp.every(
+    (pt) =>
+      Boolean(pt) &&
+      typeof pt === "object" &&
+      typeof (pt as { x?: unknown }).x === "number" &&
+      Number.isFinite((pt as { x: number }).x) &&
+      typeof (pt as { y?: unknown }).y === "number" &&
+      Number.isFinite((pt as { y: number }).y)
+  );
+}
+
 export function isValidWire(item: unknown): item is Wire {
   if (!item || typeof item !== "object") return false;
   const w = item as Partial<Wire>;
@@ -109,7 +123,8 @@ export function isValidWire(item: unknown): item is Wire {
     w.id.length > 0 &&
     typeof w.color === "string" &&
     isValidAnchor(w.from) &&
-    isValidAnchor(w.to)
+    isValidAnchor(w.to) &&
+    isValidWaypoints(w.waypoints)
   );
 }
 
@@ -199,6 +214,9 @@ export function encodeCircuitToHash(project: CircuitProject): string {
       ...wire,
       from: { ...wire.from },
       to: { ...wire.to },
+      ...(wire.waypoints && wire.waypoints.length > 0
+        ? { waypoints: wire.waypoints.slice(0, 24).map((pt) => ({ x: Math.round(pt.x), y: Math.round(pt.y) })) }
+        : {}),
     })),
   };
   if (project.notes && project.notes.length > 0) {

@@ -71,7 +71,9 @@ import {
 } from "@/lib/urlNavigation";
 import {
   assignTidyWireLanes,
+  buildWireGeometry,
   computeSmartOrthogonalPoints,
+  findNearestWaypointInsertIndex,
   getComponentObstacleRects,
 } from "@/lib/wireRouter";
 import {
@@ -2652,6 +2654,121 @@ test("C4: KaTeX renders stacked fractions, offline CBM emits LaTeX formulas & re
       assert.equal(flattenText(rl.nodes).includes(">"), false, "Blockquote markers must be stripped");
     }
   }
+});
+
+test("Wiring overhaul: no vertical Bezier overshoot, +-8px ortho inter-hole channel, 1-hole=1-leg + probe exemption, same-strip info & waypoints", () => {
+  // 1. Curved vertical wire bows laterally with strictly monotonic Y (0% overshoot stub above/below pins)
+  const curvedVert = buildWireGeometry({ x: 100, y: 100 }, { x: 100, y: 164 }, "curved");
+  const matchBezier = /^M 100 100 C ([-\d.]+) ([-\d.]+), ([-\d.]+) ([-\d.]+), 100 164$/.exec(
+    curvedVert.d
+  );
+  assert.ok(matchBezier, `Expected cubic Bezier path, got: ${curvedVert.d}`);
+  const cx1 = Number(matchBezier[1]);
+  const cy1 = Number(matchBezier[2]);
+  const cx2 = Number(matchBezier[3]);
+  const cy2 = Number(matchBezier[4]);
+  assert.ok(cy1 > 100 && cy2 < 164 && cy1 < cy2, "Vertical curved wire must never fold/overshoot past endpoints");
+  assert.ok(Math.abs(cx1 - 100) >= 10 && Math.abs(cx2 - 100) >= 10, "Vertical curved wire must bow sideways off middle holes");
+
+  // 2. Orthogonal vertical/horizontal wire spanning multiple holes jogs +-8px into the inter-hole channel
+  const orthoVert = computeSmartOrthogonalPoints({ x: 100, y: 100 }, { x: 100, y: 164 }, []);
+  assert.equal(orthoVert.length, 4, "Multi-hole collinear ortho wire must jog into inter-hole channel");
+  assert.equal(Math.abs(orthoVert[1].x - 100), 8, "Inter-hole channel offset must be +-8px (midpoint of 16px grid)");
+
+  // 3. 1-Hole = 1-Leg enforcement + suggested empty peer holes + Avometer probe exemption
+  const store = useCircuitStore.getState();
+  store.resetToStarter();
+  const bbId = "bb-starter";
+
+  // tp2 is already occupied by w-psu-pos in starter circuit
+  const rejected = useCircuitStore
+    .getState()
+    .addWire(
+      { kind: "hole", breadboardId: bbId, holeId: "tp2" },
+      { kind: "hole", breadboardId: bbId, holeId: "a2" }
+    );
+  assert.equal(rejected, false, "Jumper wire into occupied hole tp2 must be soft-rejected");
+  const warnNotice = useCircuitStore.getState().wireFeedbackNotice;
+  assert.ok(warnNotice && warnNotice.tone === "warning", "Occupied hole must trigger warning notice");
+  assert.ok(
+    (warnNotice.suggestedHoleIds ?? []).includes("tp3"),
+    "Occupied hole notice must highlight empty peer holes on the same rail (e.g. tp3)"
+  );
+
+  // Avometer probe IS exempt and allowed to touch an occupied hole (e.g. tp2)
+  const probeAllowed = useCircuitStore
+    .getState()
+    .addWire(
+      { kind: "pin", componentId: "avo-starter", pinId: "red" },
+      { kind: "hole", breadboardId: bbId, holeId: "tp2" }
+    );
+  assert.equal(probeAllowed, true, "Avometer probe must remain free to probe occupied breadboard holes");
+
+  // 4. Same-strip jumper wire (b20 -> e20) is allowed AND triggers educational info notice
+  const sameStripAllowed = useCircuitStore
+    .getState()
+    .addWire(
+      { kind: "hole", breadboardId: bbId, holeId: "b20" },
+      { kind: "hole", breadboardId: bbId, holeId: "e20" }
+    );
+  assert.equal(sameStripAllowed, true, "Same-strip jumper wire is permitted");
+  const infoNotice = useCircuitStore.getState().wireFeedbackNotice;
+  assert.ok(
+    infoNotice && infoNotice.tone === "info" && infoNotice.message.includes("sudah tersambung otomatis"),
+    "Same-strip jumper wire must emit educational breadboard info notice"
+  );
+
+  // 5. Manual waypoints lifecycle + Undo/Redo + Share URL round-trip
+  const started = useCircuitStore
+    .getState()
+    .startOrFinishTapWire({ kind: "hole", breadboardId: bbId, holeId: "a22" });
+  assert.equal(started, true);
+  useCircuitStore.getState().addPendingWireWaypoint({ x: 640, y: 170 });
+  useCircuitStore.getState().addPendingWireWaypoint({ x: 700, y: 170 });
+  useCircuitStore.getState().popPendingWireWaypoint();
+  assert.equal(useCircuitStore.getState().pendingWireWaypoints.length, 1);
+
+  const finished = useCircuitStore
+    .getState()
+    .startOrFinishTapWire({ kind: "hole", breadboardId: bbId, holeId: "a26" });
+  assert.equal(finished, true);
+
+  const createdWire = useCircuitStore
+    .getState()
+    .project.wires.find(
+      (w) => w.from.kind === "hole" && w.from.holeId === "a22"
+    )!;
+  assert.ok(createdWire, "Waypoint wire must be created");
+  assert.deepEqual(createdWire.waypoints, [{ x: 640, y: 170 }]);
+
+  const insertIdx = findNearestWaypointInsertIndex(
+    { x: 608, y: 192 },
+    { x: 672, y: 192 },
+    createdWire.waypoints,
+    { x: 660, y: 180 }
+  );
+  useCircuitStore.getState().insertWireWaypoint(createdWire.id, insertIdx, { x: 660, y: 180 });
+  assert.equal(
+    useCircuitStore.getState().project.wires.find((w) => w.id === createdWire.id)?.waypoints?.length,
+    2
+  );
+
+  // Share URL round-trip preserves waypoints
+  const sharedHash = encodeCircuitToHash(useCircuitStore.getState().project);
+  const decodedProj = decodeCircuitFromHash(sharedHash);
+  assert.equal(
+    decodedProj?.wires.find((w) => w.id === createdWire.id)?.waypoints?.length,
+    2,
+    "Shareable URL must preserve manual wire waypoints"
+  );
+
+  // Undo reverts waypoint insertion without mutating snapshot
+  useCircuitStore.getState().undo();
+  assert.equal(
+    useCircuitStore.getState().project.wires.find((w) => w.id === createdWire.id)?.waypoints?.length,
+    1
+  );
+  useCircuitStore.getState().resetToStarter();
 });
 
 test("C5 & C6: Bab 4 rejects untouched starter skeleton/broken code, passes valid sketch; catalog chapters synced", () => {

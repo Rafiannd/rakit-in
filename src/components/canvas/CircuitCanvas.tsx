@@ -58,14 +58,21 @@ import { ComponentSvg } from "@/components/canvas/ComponentSvg";
 import { PlacementGhostLayer } from "@/components/canvas/PlacementGhostLayer";
 import {
   buildWireCurvePath,
+  buildWirePreviewPath,
   describeWireAnchor,
+  findNearestWaypointInsertIndex,
   resolveAnchorCoords,
   WireLayer,
 } from "@/components/canvas/WireLayer";
 import { COMPONENT_CATALOG } from "@/data/componentCatalog";
 import {
+  getOccupiedBreadboardHoles,
+  holeOccupancyKey,
+} from "@/lib/breadboardOccupancy";
+import {
   buildBreadboardStripHighlightPath,
   getHoleNetKey,
+  getHoleWorldCoords,
   getPinWorldCoords,
   getStripKeyForHole,
   isBreadboardType,
@@ -190,6 +197,8 @@ export function CircuitCanvas() {
   const selectedWireId = useCircuitStore((s) => s.selectedWireId);
   const selectedNoteId = useCircuitStore((s) => s.selectedNoteId);
   const pendingWireStart = useCircuitStore((s) => s.pendingWireStart);
+  const pendingWireWaypoints = useCircuitStore((s) => s.pendingWireWaypoints);
+  const wireFeedbackNotice = useCircuitStore((s) => s.wireFeedbackNotice);
   const selectedWireColor = useCircuitStore((s) => s.selectedWireColor);
   const lastAddedWireId = useCircuitStore((s) => s.lastAddedWireId);
   const visualRotationAngles = useCircuitStore((s) => s.visualRotationAngles);
@@ -230,8 +239,16 @@ export function CircuitCanvas() {
   const removeComponent = useCircuitStore((s) => s.removeComponent);
   const removeWire = useCircuitStore((s) => s.removeWire);
   const startOrFinishTapWire = useCircuitStore((s) => s.startOrFinishTapWire);
+  const addPendingWireWaypoint = useCircuitStore((s) => s.addPendingWireWaypoint);
+  const popPendingWireWaypoint = useCircuitStore((s) => s.popPendingWireWaypoint);
   const addWire = useCircuitStore((s) => s.addWire);
   const moveWireEndpoint = useCircuitStore((s) => s.moveWireEndpoint);
+  const insertWireWaypoint = useCircuitStore((s) => s.insertWireWaypoint);
+  const moveWireWaypoint = useCircuitStore((s) => s.moveWireWaypoint);
+  const removeWireWaypoint = useCircuitStore((s) => s.removeWireWaypoint);
+  const dismissWireFeedbackNotice = useCircuitStore(
+    (s) => s.dismissWireFeedbackNotice
+  );
   const setAvoProbeTarget = useCircuitStore((s) => s.setAvoProbeTarget);
   const updateWire = useCircuitStore((s) => s.updateWire);
   const setAvometerMode = useCircuitStore((s) => s.setAvometerMode);
@@ -456,6 +473,14 @@ export function CircuitCanvas() {
         movedFar: boolean;
       }
     | {
+        mode: "wire-waypoint-drag";
+        wireId: string;
+        index: number;
+        startWorldX: number;
+        startWorldY: number;
+        movedFar: boolean;
+      }
+    | {
         mode: "probe-drag";
         avoId: string;
         pin: "red" | "black";
@@ -465,6 +490,14 @@ export function CircuitCanvas() {
       }
     | null
   >(null);
+
+  useEffect(() => {
+    if (!wireFeedbackNotice) return;
+    const timer = window.setTimeout(() => {
+      dismissWireFeedbackNotice();
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [wireFeedbackNotice, dismissWireFeedbackNotice]);
 
   useEffect(() => {
     if (!resetConfirmOpen) return;
@@ -811,6 +844,9 @@ export function CircuitCanvas() {
         selectComponent(null);
         selectWire(null);
         selectNote(null);
+      } else if (e.key === "Backspace" && pendingWireStart) {
+        e.preventDefault();
+        popPendingWireWaypoint();
       } else if (e.key === "Delete" || e.key === "Backspace") {
         if (selectedComponentId || selectedWireId || selectedNoteId || selectedComponentIds.length > 0) {
           const msg = selectedNoteId
@@ -831,6 +867,8 @@ export function CircuitCanvas() {
   }, [
     cancelPendingWire,
     duplicateSelected,
+    pendingWireStart,
+    popPendingWireWaypoint,
     redo,
     removeSelected,
     rotateComponent,
@@ -936,6 +974,11 @@ export function CircuitCanvas() {
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     setOpenCanvasMenu(null);
     setContextMenu(null);
+    if (e.button === 2 && pendingWireStart) {
+      e.preventDefault();
+      cancelPendingWire();
+      return;
+    }
     if (registerTouchPointer(e)) return;
 
     const isTouch = e.pointerType === "touch";
@@ -947,6 +990,10 @@ export function CircuitCanvas() {
     );
 
     if (snap) {
+      if (pendingWireStart) {
+        startOrFinishTapWire(snap.anchor);
+        return;
+      }
       // Allow starting Tap-to-Connect or dragging a wire straight from any breadboard hole!
       safeSetPointerCapture(e.currentTarget, e.pointerId);
       dragRef.current = {
@@ -961,13 +1008,12 @@ export function CircuitCanvas() {
       return;
     }
 
-    if (pendingWireStart) {
-      cancelPendingWire();
+    if (!pendingWireStart) {
+      setMcuInspectorOpenForId(null);
+      selectComponent(null);
+      selectWire(null);
+      selectNote(null);
     }
-    setMcuInspectorOpenForId(null);
-    selectComponent(null);
-    selectWire(null);
-    selectNote(null);
     if (e.shiftKey && e.button === 0) {
       safeSetPointerCapture(e.currentTarget, e.pointerId);
       const initialBox = { x: world.x, y: world.y, width: 0, height: 0 };
@@ -1365,6 +1411,28 @@ export function CircuitCanvas() {
         }
       }
 
+      if (drag.mode === "wire-waypoint-drag") {
+        if (
+          !drag.movedFar &&
+          Math.hypot(world.x - drag.startWorldX, world.y - drag.startWorldY) > 3
+        ) {
+          drag.movedFar = true;
+          pushHistoryCheckpoint();
+        }
+        if (drag.movedFar) {
+          moveWireWaypoint(
+            drag.wireId,
+            drag.index,
+            {
+              x: Math.round(world.x / 4) * 4,
+              y: Math.round(world.y / 4) * 4,
+            },
+            true
+          );
+        }
+        return;
+      }
+
       if (drag.mode === "probe-drag") {
         if (Math.hypot(world.x - drag.startWorldX, world.y - drag.startWorldY) > 4) {
           drag.movedFar = true;
@@ -1441,6 +1509,28 @@ export function CircuitCanvas() {
     setActiveProbeDrag(null);
     setActivePotBadge(null);
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
+
+    if (drag?.mode === "pan") {
+      if (
+        pendingWireStart &&
+        e.button === 0 &&
+        Math.hypot(
+          e.clientX - drag.startClientX,
+          e.clientY - drag.startClientY
+        ) < 5
+      ) {
+        const world = clientToWorld(e.clientX, e.clientY);
+        addPendingWireWaypoint({
+          x: Math.round(world.x / 4) * 4,
+          y: Math.round(world.y / 4) * 4,
+        });
+      }
+      return;
+    }
+
+    if (drag?.mode === "wire-waypoint-drag") {
+      return;
+    }
 
     if (drag?.mode === "note") {
       if (!drag.movedFar) {
@@ -1628,6 +1718,11 @@ export function CircuitCanvas() {
     e: React.PointerEvent<SVGGElement>
   ) => {
     e.stopPropagation();
+    if (e.button === 2 && pendingWireStart) {
+      e.preventDefault();
+      cancelPendingWire();
+      return;
+    }
     if (registerTouchPointer(e)) return;
     const isTouch = e.pointerType === "touch";
     const world = clientToWorld(e.clientX, e.clientY);
@@ -1640,6 +1735,14 @@ export function CircuitCanvas() {
       );
       if (snap) {
         startOrFinishTapWire(snap.anchor);
+        return;
+      }
+      const clickedComp = project.components.find((c) => c.id === compId);
+      if (clickedComp && isBreadboardType(clickedComp.type)) {
+        addPendingWireWaypoint({
+          x: Math.round(world.x / 4) * 4,
+          y: Math.round(world.y / 4) * 4,
+        });
         return;
       }
     }
@@ -1863,8 +1966,12 @@ export function CircuitCanvas() {
     pinId: string,
     e: React.MouseEvent | React.PointerEvent
   ) => {
-    const world = clientToWorld(e.clientX, e.clientY);
     const anchor: WireAnchor = { kind: "pin", componentId: compId, pinId };
+    if (pendingWireStart) {
+      startOrFinishTapWire(anchor);
+      return;
+    }
+    const world = clientToWorld(e.clientX, e.clientY);
     const anchorPos = resolveAnchorCoords(anchor, project.components) ?? world;
     safeSetPointerCapture(svgRef.current, (e as React.PointerEvent).pointerId);
     dragRef.current = {
@@ -1940,9 +2047,31 @@ export function CircuitCanvas() {
     e: React.PointerEvent<SVGGElement>
   ) => {
     e.stopPropagation();
+    if (e.button === 2 && pendingWireStart) {
+      e.preventDefault();
+      cancelPendingWire();
+      return;
+    }
     if (registerTouchPointer(e)) return;
     const isTouch = e.pointerType === "touch";
     const world = clientToWorld(e.clientX, e.clientY);
+
+    if (pendingWireStart) {
+      const snap = findBestAnchorNear(
+        world.x,
+        world.y,
+        isTouch ? Math.max(34, 34 / zoom) : 11
+      );
+      if (snap) {
+        startOrFinishTapWire(snap.anchor);
+      } else {
+        addPendingWireWaypoint({
+          x: Math.round(world.x / 4) * 4,
+          y: Math.round(world.y / 4) * 4,
+        });
+      }
+      return;
+    }
 
     // Check if pointer is near an endpoint of THIS existing wire -> allow lengthening/moving it without adding a new wire!
     const wire = project.wires.find((w) => w.id === wireId);
@@ -1958,7 +2087,103 @@ export function CircuitCanvas() {
       }
     }
 
+    // Prioritize clicking an EMPTY breadboard hole underneath a passing wire body (except on double-click)
+    if (e.detail <= 1 && !e.altKey) {
+      const holeSnap = snapWorldToBreadboardHole(
+        world.x,
+        world.y,
+        breadboards,
+        isTouch ? 10 : 7.5
+      );
+      if (holeSnap) {
+        const occupied = getOccupiedBreadboardHoles(
+          project.components,
+          project.wires
+        );
+        if (
+          !occupied.has(
+            holeOccupancyKey(holeSnap.breadboard.id, holeSnap.hole.holeId)
+          )
+        ) {
+          const holeAnchor: WireAnchor = {
+            kind: "hole",
+            breadboardId: holeSnap.breadboard.id,
+            holeId: holeSnap.hole.holeId,
+          };
+          safeSetPointerCapture(svgRef.current, e.pointerId);
+          dragRef.current = {
+            mode: "wire-drag",
+            startAnchor: holeAnchor,
+            startWorldX: holeSnap.worldX,
+            startWorldY: holeSnap.worldY,
+            movedFar: false,
+          };
+          setActiveWireDragOrigin({ x: holeSnap.worldX, y: holeSnap.worldY });
+          setPointerWorld({ x: holeSnap.worldX, y: holeSnap.worldY });
+          return;
+        }
+      }
+    }
+
     selectWire(wireId);
+  };
+
+  const handleWireDoubleClick = (
+    wireId: string,
+    e: React.MouseEvent<SVGGElement>
+  ) => {
+    e.stopPropagation();
+    if (pendingWireStart) return;
+    const wire = project.wires.find((w) => w.id === wireId);
+    if (!wire) return;
+    const p1 = resolveAnchorCoords(wire.from, project.components);
+    const p2 = resolveAnchorCoords(wire.to, project.components);
+    if (!p1 || !p2) return;
+    const world = clientToWorld(e.clientX, e.clientY);
+    if (
+      Math.hypot(world.x - p1.x, world.y - p1.y) < 12 ||
+      Math.hypot(world.x - p2.x, world.y - p2.y) < 12
+    ) {
+      return;
+    }
+    const segIdx = findNearestWaypointInsertIndex(
+      p1,
+      p2,
+      wire.waypoints,
+      world
+    );
+    insertWireWaypoint(wireId, segIdx, {
+      x: Math.round(world.x / 4) * 4,
+      y: Math.round(world.y / 4) * 4,
+    });
+  };
+
+  const handleWireWaypointPointerDown = (
+    wireId: string,
+    index: number,
+    e: React.PointerEvent<SVGCircleElement>
+  ) => {
+    e.stopPropagation();
+    if (registerTouchPointer(e)) return;
+    const world = clientToWorld(e.clientX, e.clientY);
+    safeSetPointerCapture(svgRef.current, e.pointerId);
+    dragRef.current = {
+      mode: "wire-waypoint-drag",
+      wireId,
+      index,
+      startWorldX: world.x,
+      startWorldY: world.y,
+      movedFar: false,
+    };
+  };
+
+  const handleWireWaypointRemove = (
+    wireId: string,
+    index: number,
+    e: React.MouseEvent<SVGCircleElement>
+  ) => {
+    e.stopPropagation();
+    removeWireWaypoint(wireId, index);
   };
 
   const handleDropCatalog = (e: React.DragEvent<HTMLDivElement>) => {
@@ -2028,6 +2253,10 @@ export function CircuitCanvas() {
   const handleCanvasContextMenu = (e: React.MouseEvent<SVGSVGElement>) => {
     e.preventDefault();
     setOpenCanvasMenu(null);
+    if (pendingWireStart) {
+      cancelPendingWire();
+      return;
+    }
     const rect = canvasContainerRef.current?.getBoundingClientRect();
     const world = clientToWorld(e.clientX, e.clientY);
     const localX = rect ? Math.min(rect.width - 190, Math.max(12, e.clientX - rect.left)) : 24;
@@ -2128,7 +2357,10 @@ export function CircuitCanvas() {
     handleComponentPointerDown,
     handlePinClick,
     handleWirePointerDown,
+    handleWireDoubleClick,
     handleWireEndpointPointerDown,
+    handleWireWaypointPointerDown,
+    handleWireWaypointRemove,
     handleProbePointerDown,
   });
   useEffect(() => {
@@ -2136,7 +2368,10 @@ export function CircuitCanvas() {
       handleComponentPointerDown,
       handlePinClick,
       handleWirePointerDown,
+      handleWireDoubleClick,
       handleWireEndpointPointerDown,
+      handleWireWaypointPointerDown,
+      handleWireWaypointRemove,
       handleProbePointerDown,
     };
   });
@@ -2180,6 +2415,12 @@ export function CircuitCanvas() {
     },
     []
   );
+  const onWireDoubleClickStable = useCallback(
+    (wireId: string, e: React.MouseEvent<SVGGElement>) => {
+      interactionHandlersRef.current.handleWireDoubleClick(wireId, e);
+    },
+    []
+  );
   const onWireEndpointPointerDownStable = useCallback(
     (
       wireId: string,
@@ -2187,6 +2428,30 @@ export function CircuitCanvas() {
       e: React.PointerEvent<SVGCircleElement>
     ) => {
       interactionHandlersRef.current.handleWireEndpointPointerDown(wireId, end, e);
+    },
+    []
+  );
+  const onWireWaypointPointerDownStable = useCallback(
+    (
+      wireId: string,
+      index: number,
+      e: React.PointerEvent<SVGCircleElement>
+    ) => {
+      interactionHandlersRef.current.handleWireWaypointPointerDown(
+        wireId,
+        index,
+        e
+      );
+    },
+    []
+  );
+  const onWireWaypointRemoveStable = useCallback(
+    (
+      wireId: string,
+      index: number,
+      e: React.MouseEvent<SVGCircleElement>
+    ) => {
+      interactionHandlersRef.current.handleWireWaypointRemove(wireId, index, e);
     },
     []
   );
@@ -3107,15 +3372,59 @@ export function CircuitCanvas() {
             className="absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#1A73E8]/30 bg-white/92 px-3 py-1 font-mono text-[10.5px] font-semibold text-[#174EA6] shadow-md backdrop-blur-md dark:border-[#8AB4F8]/35 dark:bg-[#202124]/92 dark:text-[#AECBFA]"
           >
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1A73E8] dark:bg-[#8AB4F8]" />
-            <span className="truncate">Pilih pin/lubang tujuan</span>
+            <span className="truncate">
+              Pilih tujuan · Klik ruang kosong = belok
+              {pendingWireWaypoints.length > 0
+                ? ` (${pendingWireWaypoints.length} · Backspace hapus)`
+                : ""}{" "}
+              · Esc/Klik kanan = batal
+            </span>
             <button
               type="button"
               onClick={cancelPendingWire}
               className="rounded-full p-0.5 text-[#5F6368] hover:bg-black/5 hover:text-[#202124] dark:text-[#9AA0A6] dark:hover:bg-white/10 dark:hover:text-white"
-              title="Batal sambung kabel (Esc)"
+              title="Batal sambung kabel (Esc / Klik kanan)"
               aria-label="Batal sambung kabel"
             >
               <X className="h-3 w-3" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Breadboard 1-Hole=1-Leg & Same-Strip Educational Feedback Pill */}
+      <AnimatePresence>
+        {wireFeedbackNotice && (
+          <motion.div
+            key={`wire-feedback-${wireFeedbackNotice.id}`}
+            data-wire-feedback-notice={wireFeedbackNotice.tone}
+            variants={FLOATING_TOAST_TOP}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={TOAST_SPRING}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`absolute top-12 sm:top-13 left-1/2 z-20 flex max-w-[min(92%,540px)] -translate-x-1/2 items-center gap-2 rounded-2xl border px-3 py-1.5 text-[11px] font-medium shadow-md backdrop-blur-md ${
+              wireFeedbackNotice.tone === "warning"
+                ? "border-[#34A853]/45 bg-[#E6F4EA]/95 text-[#137333] dark:border-[#81C995]/45 dark:bg-[#133622]/95 dark:text-[#C4EED0]"
+                : "border-[#AECBFA] bg-[#E8F0FE]/95 text-[#174EA6] dark:border-[#8AB4F8]/45 dark:bg-[#1F334D]/95 dark:text-[#D2E3FC]"
+            }`}
+          >
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                wireFeedbackNotice.tone === "warning"
+                  ? "bg-[#34A853]"
+                  : "bg-[#1A73E8] dark:bg-[#8AB4F8]"
+              }`}
+            />
+            <span className="leading-snug">{wireFeedbackNotice.message}</span>
+            <button
+              type="button"
+              onClick={dismissWireFeedbackNotice}
+              className="shrink-0 rounded-full p-0.5 opacity-70 hover:opacity-100"
+              aria-label="Tutup info kabel"
+            >
+              <X className="h-3.5 w-3.5" />
             </button>
           </motion.div>
         )}
@@ -3280,6 +3589,54 @@ export function CircuitCanvas() {
               pointerEvents="none"
             />
           )}
+
+          {/* Layer 1.6: Suggested empty peer holes in same breadboard strip when clicked hole is occupied */}
+          {wireFeedbackNotice?.breadboardId &&
+            (wireFeedbackNotice.suggestedHoleIds?.length ?? 0) > 0 &&
+            (() => {
+              const bb = breadboards.find(
+                (b) => b.id === wireFeedbackNotice.breadboardId
+              );
+              if (!bb) return null;
+              const occPos = wireFeedbackNotice.occupiedHoleId
+                ? getHoleWorldCoords(bb, wireFeedbackNotice.occupiedHoleId)
+                : null;
+              return (
+                <g pointerEvents="none" data-suggested-peer-holes="true">
+                  {occPos && (
+                    <circle
+                      cx={occPos.x}
+                      cy={occPos.y}
+                      r={6.5}
+                      fill="none"
+                      stroke="#EF4444"
+                      strokeWidth={1.8}
+                      strokeDasharray="2.5 2"
+                    />
+                  )}
+                  {(wireFeedbackNotice.suggestedHoleIds ?? []).map((hid) => {
+                    const pos = getHoleWorldCoords(bb, hid);
+                    if (!pos) return null;
+                    return (
+                      <g key={`sug-${hid}`}>
+                        <motion.circle
+                          cx={pos.x}
+                          cy={pos.y}
+                          r={6.8}
+                          fill="#10B981"
+                          fillOpacity={0.22}
+                          stroke="#10B981"
+                          strokeWidth={2}
+                          initial={{ scale: 0.8, opacity: 0.65 }}
+                          animate={{ scale: [0.92, 1.15, 0.92], opacity: [0.75, 1, 0.75] }}
+                          transition={{ duration: 1.3, repeat: Infinity, ease: "easeInOut" }}
+                        />
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
 
           {/* Layer 1.8: Snap-In Expanding Green Ripples */}
           {snapFx &&
@@ -3454,7 +3811,10 @@ export function CircuitCanvas() {
                 : null
             }
             onWirePointerDown={onWirePointerDownStable}
+            onWireDoubleClick={onWireDoubleClickStable}
             onWireEndpointPointerDown={onWireEndpointPointerDownStable}
+            onWireWaypointPointerDown={onWireWaypointPointerDownStable}
+            onWireWaypointRemove={onWireWaypointRemoveStable}
             onProbePointerDown={onProbePointerDownStable}
           />
 
@@ -3691,30 +4051,47 @@ export function CircuitCanvas() {
             </g>
           )}
 
-          {/* Live wire preview during Tap-to-Connect, drag-to-wire, OR wire endpoint move */}
+          {/* Live wire preview during Tap-to-Connect (with manual waypoints), drag-to-wire, OR wire endpoint move */}
           {(pendingOrigin || activeWireDragOrigin || activeWireEndpointDrag) &&
-            pointerWorld && (
-              <path
-                d={buildWireCurvePath(
-                  activeWireEndpointDrag
-                    ? activeWireEndpointDrag.fixedPos
-                    : (pendingOrigin ?? activeWireDragOrigin)!,
-                  hoveredSnap ? { x: hoveredSnap.x, y: hoveredSnap.y } : pointerWorld,
-                  false,
-                  wireRouteMode
-                )}
-                fill="none"
-                stroke={
-                  activeWireEndpointDrag
-                    ? activeWireEndpointDrag.color
-                    : selectedWireColor
-                }
-                strokeWidth={3}
-                strokeDasharray="6 4"
-                strokeLinejoin="round"
-                pointerEvents="none"
-              />
-            )}
+            pointerWorld &&
+            (() => {
+              const targetPt = hoveredSnap
+                ? { x: hoveredSnap.x, y: hoveredSnap.y }
+                : pointerWorld;
+              const previewPoints = activeWireEndpointDrag
+                ? [activeWireEndpointDrag.fixedPos, targetPt]
+                : pendingOrigin
+                  ? [pendingOrigin, ...pendingWireWaypoints, targetPt]
+                  : [activeWireDragOrigin!, targetPt];
+              return (
+                <g pointerEvents="none">
+                  <path
+                    d={buildWirePreviewPath(previewPoints, wireRouteMode)}
+                    fill="none"
+                    stroke={
+                      activeWireEndpointDrag
+                        ? activeWireEndpointDrag.color
+                        : selectedWireColor
+                    }
+                    strokeWidth={3}
+                    strokeDasharray="6 4"
+                    strokeLinejoin="round"
+                  />
+                  {pendingOrigin &&
+                    pendingWireWaypoints.map((wp, idx) => (
+                      <circle
+                        key={`pwp-${idx}`}
+                        cx={wp.x}
+                        cy={wp.y}
+                        r={3.6}
+                        fill="#FFFFFF"
+                        stroke={selectedWireColor}
+                        strokeWidth={1.8}
+                      />
+                    ))}
+                </g>
+              );
+            })()}
 
           {/* Unified Instant Node Voltage & IC Pin 1-14 Tooltip inside SVG world */}
           {(pinTooltip || hoveredInspector) && (() => {

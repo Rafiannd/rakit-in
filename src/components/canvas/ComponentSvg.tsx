@@ -904,8 +904,6 @@ export const ComponentSvg = React.memo(function ComponentSvg({
       case "ic-74ls32":
       case "ic-74ls04":
       case "ic-74ls86": {
-        const icState = simulation.icStates[component.id];
-        const powered = icState?.powered ?? false;
         const gateLabel =
           component.type === "ic-74ls08"
             ? "74LS08 AND"
@@ -964,11 +962,17 @@ export const ComponentSvg = React.memo(function ComponentSvg({
                 {pinNum}
               </text>
             ))}
-            <text x={66} y={39.5} textAnchor="middle" fontSize={9} fontFamily="monospace" fontWeight="bold" fill="#F8FAFC">
+            <text
+              x={66}
+              y={40}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize={10.5}
+              fontFamily="monospace"
+              fontWeight="bold"
+              fill="#F8FAFC"
+            >
               {gateLabel}
-            </text>
-            <text x={66} y={47.5} textAnchor="middle" fontSize={6.8} fill={powered ? "#4ADE80" : "#FBBF24"}>
-              {powered ? "VCC OK" : "Cek Pin 14/7"}
             </text>
           </g>
         );

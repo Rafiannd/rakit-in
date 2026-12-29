@@ -4,7 +4,13 @@ import {
   getPinWorldCoords,
   isBreadboardType,
 } from "@/lib/breadboardMath";
-import type { PlacedComponent, Wire, WireAnchor } from "@/types/circuit";
+import type {
+  PlacedComponent,
+  Wire,
+  WireAnchor,
+  WireRouteMode,
+  WireWaypoint,
+} from "@/types/circuit";
 
 export interface ObstacleRect {
   id: string;
@@ -154,16 +160,50 @@ export function computeSmartOrthogonalPoints(
 
   const candidates: Point2D[][] = [];
 
-  if ((absDx < 2 || absDy < 2) && laneSlot === 0) {
-    candidates.push([p1, p2]);
+  if (absDx < 2 || absDy < 2) {
+    // Only use a direct straight segment when adjacent (<= 18px, no intermediate hole covered).
+    // When spanning across intermediate breadboard holes, jog +-8px into the inter-hole channel!
+    if (Math.max(absDx, absDy) <= 18 && laneSlot === 0) {
+      candidates.push([p1, p2]);
+    } else if (absDx < 2) {
+      const baseOffset = laneSlot !== 0 ? lanePx : (bowSlot === 1 ? -8 : 8);
+      const altOffset = -baseOffset;
+      candidates.push([
+        p1,
+        { x: p1.x + baseOffset, y: p1.y },
+        { x: p1.x + baseOffset, y: p2.y },
+        p2,
+      ]);
+      candidates.push([
+        p1,
+        { x: p1.x + altOffset, y: p1.y },
+        { x: p1.x + altOffset, y: p2.y },
+        p2,
+      ]);
+    } else {
+      const baseOffset = laneSlot !== 0 ? lanePx : (bowDown ? 8 : -8);
+      const altOffset = -baseOffset;
+      candidates.push([
+        p1,
+        { x: p1.x, y: p1.y + baseOffset },
+        { x: p2.x, y: p1.y + baseOffset },
+        p2,
+      ]);
+      candidates.push([
+        p1,
+        { x: p1.x, y: p1.y + altOffset },
+        { x: p2.x, y: p1.y + altOffset },
+        p2,
+      ]);
+    }
+  } else {
+    // Standard Z/U orthogonal routes shifted cleanly by lanePx for non-collinear wires
+    const yMid = (p1.y + p2.y) / 2 + lanePx;
+    candidates.push([p1, { x: p1.x, y: yMid }, { x: p2.x, y: yMid }, p2]);
+
+    const xMid = (p1.x + p2.x) / 2 + lanePx;
+    candidates.push([p1, { x: xMid, y: p1.y }, { x: xMid, y: p2.y }, p2]);
   }
-
-  // Standard Z/U orthogonal routes shifted cleanly by lanePx
-  const yMid = (p1.y + p2.y) / 2 + lanePx;
-  candidates.push([p1, { x: p1.x, y: yMid }, { x: p2.x, y: yMid }, p2]);
-
-  const xMid = (p1.x + p2.x) / 2 + lanePx;
-  candidates.push([p1, { x: xMid, y: p1.y }, { x: xMid, y: p2.y }, p2]);
 
   // L-shaped corners when laneSlot === 0
   if (laneSlot === 0 && absDx >= 2 && absDy >= 2) {
@@ -225,6 +265,200 @@ export function computeSmartOrthogonalPoints(
     }
   }
   return best;
+}
+
+export function buildRoundedOrthoPath(
+  pts: { x: number; y: number }[],
+  maxRadius = 7
+): string {
+  if (pts.length === 0) return "";
+  if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
+  if (pts.length === 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
+
+  const segments: string[] = [`M ${pts[0].x} ${pts[0].y}`];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const vx1 = curr.x - prev.x;
+    const vy1 = curr.y - prev.y;
+    const len1 = Math.hypot(vx1, vy1);
+    const vx2 = next.x - curr.x;
+    const vy2 = next.y - curr.y;
+    const len2 = Math.hypot(vx2, vy2);
+    const r = Math.min(maxRadius, len1 / 2, len2 / 2);
+
+    if (r < 1 || len1 === 0 || len2 === 0) {
+      segments.push(`L ${curr.x} ${curr.y}`);
+    } else {
+      const inX = curr.x - (vx1 / len1) * r;
+      const inY = curr.y - (vy1 / len1) * r;
+      const outX = curr.x + (vx2 / len2) * r;
+      const outY = curr.y + (vy2 / len2) * r;
+      segments.push(
+        `L ${inX.toFixed(2)} ${inY.toFixed(2)} Q ${curr.x} ${curr.y} ${outX.toFixed(2)} ${outY.toFixed(2)}`
+      );
+    }
+  }
+  const last = pts[pts.length - 1];
+  segments.push(`L ${last.x} ${last.y}`);
+  return segments.join(" ");
+}
+
+function getLongestSegmentMidpoint(
+  pts: { x: number; y: number }[]
+): { x: number; y: number } {
+  if (pts.length === 0) return { x: 0, y: 0 };
+  if (pts.length === 1) return pts[0];
+  let bestMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+  let bestLen = -1;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+    if (len > bestLen) {
+      bestLen = len;
+      bestMid = {
+        x: (pts[i].x + pts[i + 1].x) / 2,
+        y: (pts[i].y + pts[i + 1].y) / 2,
+      };
+    }
+  }
+  return bestMid;
+}
+
+export function buildWireGeometry(
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  routeMode: WireRouteMode = "curved",
+  bowDown = false,
+  bowSlot: 0 | 1 = 0,
+  obstacles: ObstacleRect[] = [],
+  tidyLane = 0,
+  waypoints?: WireWaypoint[]
+): { d: string; labelPos: { x: number; y: number } } {
+  if (waypoints && waypoints.length > 0) {
+    const pts = [p1, ...waypoints, p2];
+    return {
+      d: buildRoundedOrthoPath(pts, 9),
+      labelPos: getLongestSegmentMidpoint(pts),
+    };
+  }
+
+  if (routeMode === "orthogonal") {
+    const pts = computeSmartOrthogonalPoints(
+      p1,
+      p2,
+      obstacles,
+      tidyLane,
+      bowDown,
+      bowSlot
+    );
+    return {
+      d: buildRoundedOrthoPath(pts),
+      labelPos: getLongestSegmentMidpoint(pts),
+    };
+  }
+
+  const vx = p2.x - p1.x;
+  const vy = p2.y - p1.y;
+  const len = Math.hypot(vx, vy);
+  if (len < 1) {
+    return {
+      d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`,
+      labelPos: { x: p1.x, y: p1.y },
+    };
+  }
+
+  const tx = vx / len;
+  const ty = vy / len;
+  const n1 = { x: -ty, y: tx };
+  const n2 = { x: ty, y: -tx };
+
+  let nx: number;
+  let ny: number;
+  if (Math.abs(vx) < Math.abs(vy) * 0.35) {
+    const wantRight = tidyLane !== 0 ? tidyLane > 0 : bowSlot === 0;
+    const chosen = (wantRight ? n1.x >= n2.x : n1.x <= n2.x) ? n1 : n2;
+    nx = chosen.x;
+    ny = chosen.y;
+  } else {
+    const chosen = (bowDown ? n1.y >= n2.y : n1.y <= n2.y) ? n1 : n2;
+    nx = chosen.x;
+    ny = chosen.y;
+  }
+
+  const arch = Math.min(44, Math.max(11, len * 0.24)) + Math.abs(tidyLane) * 5;
+  const cx1 = p1.x + vx * 0.28 + nx * arch;
+  const cy1 = p1.y + vy * 0.28 + ny * arch;
+  const cx2 = p1.x + vx * 0.72 + nx * arch;
+  const cy2 = p1.y + vy * 0.72 + ny * arch;
+
+  return {
+    d: `M ${p1.x} ${p1.y} C ${cx1.toFixed(2)} ${cy1.toFixed(2)}, ${cx2.toFixed(2)} ${cy2.toFixed(2)}, ${p2.x} ${p2.y}`,
+    labelPos: {
+      x: 0.125 * p1.x + 0.375 * cx1 + 0.375 * cx2 + 0.125 * p2.x,
+      y: 0.125 * p1.y + 0.375 * cy1 + 0.375 * cy2 + 0.125 * p2.y,
+    },
+  };
+}
+
+export function buildWireCurvePath(
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  bowDown = false,
+  routeMode: WireRouteMode = "curved",
+  waypoints?: WireWaypoint[]
+): string {
+  return buildWireGeometry(
+    p1,
+    p2,
+    routeMode,
+    bowDown,
+    0,
+    [],
+    0,
+    waypoints
+  ).d;
+}
+
+export function buildWirePreviewPath(
+  points: { x: number; y: number }[],
+  routeMode: WireRouteMode = "curved"
+): string {
+  if (points.length < 2) return "";
+  if (points.length === 2) {
+    return buildWireCurvePath(points[0], points[1], false, routeMode);
+  }
+  return buildRoundedOrthoPath(points, 9);
+}
+
+export function findNearestWaypointInsertIndex(
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  waypoints: WireWaypoint[] | undefined,
+  target: { x: number; y: number }
+): number {
+  const pts = [p1, ...(waypoints ?? []), p2];
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abLenSq = abx * abx + aby * aby;
+    const t =
+      abLenSq < 1e-6
+        ? 0
+        : Math.max(0, Math.min(1, ((target.x - a.x) * abx + (target.y - a.y) * aby) / abLenSq));
+    const projX = a.x + t * abx;
+    const projY = a.y + t * aby;
+    const dist = Math.hypot(target.x - projX, target.y - projY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 }
 
 const LANE_OFFSETS = [0, 1, -1, 2, -2, 3, -3, 4, -4];

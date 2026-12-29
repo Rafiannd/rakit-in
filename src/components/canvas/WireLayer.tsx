@@ -6,10 +6,19 @@ import { COMPONENT_CATALOG } from "@/data/componentCatalog";
 import { getHoleWorldCoords, getPinWorldCoords } from "@/lib/breadboardMath";
 import { SNAPPY_SPRING, WIRE_FLOW_TRANSITION } from "@/lib/motion";
 import {
-  computeSmartOrthogonalPoints,
+  buildWireCurvePath,
+  buildWireGeometry,
+  buildWirePreviewPath,
+  findNearestWaypointInsertIndex,
   getComponentObstacleRects,
-  type ObstacleRect,
 } from "@/lib/wireRouter";
+
+export {
+  buildWireCurvePath,
+  buildWireGeometry,
+  buildWirePreviewPath,
+  findNearestWaypointInsertIndex,
+};
 import type { ColorblindMode } from "@/store/useQuestStore";
 import type {
   CurrentFlowMode,
@@ -18,6 +27,7 @@ import type {
   Wire,
   WireAnchor,
   WireRouteMode,
+  WireWaypoint,
 } from "@/types/circuit";
 
 interface WireLayerProps {
@@ -43,10 +53,21 @@ interface WireLayerProps {
     end: "from" | "to";
   } | null;
   onWirePointerDown: (id: string, e: React.PointerEvent<SVGGElement>) => void;
+  onWireDoubleClick?: (id: string, e: React.MouseEvent<SVGGElement>) => void;
   onWireEndpointPointerDown?: (
     id: string,
     end: "from" | "to",
     e: React.PointerEvent<SVGCircleElement>
+  ) => void;
+  onWireWaypointPointerDown?: (
+    id: string,
+    index: number,
+    e: React.PointerEvent<SVGCircleElement>
+  ) => void;
+  onWireWaypointRemove?: (
+    id: string,
+    index: number,
+    e: React.MouseEvent<SVGCircleElement>
   ) => void;
   onProbePointerDown?: (
     avoId: string,
@@ -85,115 +106,6 @@ export function describeWireAnchor(
   const pin = def?.pins.find((p) => p.id === anchor.pinId);
   const compName = comp.label?.trim() || def?.shortName || comp.type;
   return `${compName} (${pin?.label ?? anchor.pinId})`;
-}
-
-function buildRoundedOrthoPath(
-  pts: { x: number; y: number }[],
-  maxRadius = 7
-): string {
-  if (pts.length === 0) return "";
-  if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
-  if (pts.length === 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
-
-  const segments: string[] = [`M ${pts[0].x} ${pts[0].y}`];
-  for (let i = 1; i < pts.length - 1; i++) {
-    const prev = pts[i - 1];
-    const curr = pts[i];
-    const next = pts[i + 1];
-    const vx1 = curr.x - prev.x;
-    const vy1 = curr.y - prev.y;
-    const len1 = Math.hypot(vx1, vy1);
-    const vx2 = next.x - curr.x;
-    const vy2 = next.y - curr.y;
-    const len2 = Math.hypot(vx2, vy2);
-    const r = Math.min(maxRadius, len1 / 2, len2 / 2);
-
-    if (r < 1 || len1 === 0 || len2 === 0) {
-      segments.push(`L ${curr.x} ${curr.y}`);
-    } else {
-      const inX = curr.x - (vx1 / len1) * r;
-      const inY = curr.y - (vy1 / len1) * r;
-      const outX = curr.x + (vx2 / len2) * r;
-      const outY = curr.y + (vy2 / len2) * r;
-      segments.push(
-        `L ${inX.toFixed(2)} ${inY.toFixed(2)} Q ${curr.x} ${curr.y} ${outX.toFixed(2)} ${outY.toFixed(2)}`
-      );
-    }
-  }
-  const last = pts[pts.length - 1];
-  segments.push(`L ${last.x} ${last.y}`);
-  return segments.join(" ");
-}
-
-function getLongestSegmentMidpoint(
-  pts: { x: number; y: number }[]
-): { x: number; y: number } {
-  if (pts.length === 0) return { x: 0, y: 0 };
-  if (pts.length === 1) return pts[0];
-  let bestMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
-  let bestLen = -1;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
-    if (len > bestLen) {
-      bestLen = len;
-      bestMid = {
-        x: (pts[i].x + pts[i + 1].x) / 2,
-        y: (pts[i].y + pts[i + 1].y) / 2,
-      };
-    }
-  }
-  return bestMid;
-}
-
-export function buildWireGeometry(
-  p1: { x: number; y: number },
-  p2: { x: number; y: number },
-  routeMode: WireRouteMode = "curved",
-  bowDown = false,
-  bowSlot: 0 | 1 = 0,
-  obstacles: ObstacleRect[] = [],
-  tidyLane = 0
-): { d: string; labelPos: { x: number; y: number } } {
-  if (routeMode === "orthogonal") {
-    const pts = computeSmartOrthogonalPoints(
-      p1,
-      p2,
-      obstacles,
-      tidyLane,
-      bowDown,
-      bowSlot
-    );
-    return {
-      d: buildRoundedOrthoPath(pts),
-      labelPos: getLongestSegmentMidpoint(pts),
-    };
-  }
-
-  const dx = Math.abs(p2.x - p1.x);
-  const dy = Math.abs(p2.y - p1.y);
-  const arch = Math.min(48, Math.max(16, (dx + dy) * 0.16));
-  const cx1 = p1.x + (p2.x - p1.x) * 0.25;
-  const cx2 = p1.x + (p2.x - p1.x) * 0.75;
-  const yCtrl = bowDown
-    ? Math.max(p1.y, p2.y) + arch
-    : Math.min(p1.y, p2.y) - arch;
-
-  return {
-    d: `M ${p1.x} ${p1.y} C ${cx1} ${yCtrl}, ${cx2} ${yCtrl}, ${p2.x} ${p2.y}`,
-    labelPos: {
-      x: 0.125 * p1.x + 0.375 * cx1 + 0.375 * cx2 + 0.125 * p2.x,
-      y: 0.125 * p1.y + 0.75 * yCtrl + 0.125 * p2.y,
-    },
-  };
-}
-
-export function buildWireCurvePath(
-  p1: { x: number; y: number },
-  p2: { x: number; y: number },
-  bowDown = false,
-  routeMode: WireRouteMode = "curved"
-): string {
-  return buildWireGeometry(p1, p2, routeMode, bowDown).d;
 }
 
 function getWireBowConfig(
@@ -265,7 +177,10 @@ export const WireLayer = React.memo(function WireLayer({
   activeProbeDrag,
   draggingWireEndpoint,
   onWirePointerDown,
+  onWireDoubleClick,
   onWireEndpointPointerDown,
+  onWireWaypointPointerDown,
+  onWireWaypointRemove,
   onProbePointerDown,
 }: WireLayerProps) {
   const avoComps = components.filter((c) => c.type === "avo-probe");
@@ -302,7 +217,8 @@ export const WireLayer = React.memo(function WireLayer({
       bowDown,
       bowSlot,
       obstacles,
-      wire.tidyLane ?? 0
+      wire.tidyLane ?? 0,
+      wire.waypoints
     );
     const isSelected = selectedWireId === wire.id;
     const isNewlyAdded = animateWireId === wire.id;
@@ -362,7 +278,24 @@ export const WireLayer = React.memo(function WireLayer({
           className="cursor-pointer"
           opacity={isDraggingThisWire ? 0.24 : 1}
           onPointerDown={(e) => onWirePointerDown(item.wire.id, e)}
+          onDoubleClick={
+            onWireDoubleClick
+              ? (e) => onWireDoubleClick(item.wire.id, e)
+              : undefined
+          }
         >
+          {/* Layer 0: Subtle drop shadow so wire body looks elevated above breadboard holes */}
+          <path
+            d={item.pathD}
+            transform="translate(0, 1.8)"
+            fill="none"
+            stroke="#0F172A"
+            strokeWidth={4.2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={isDark ? 0.36 : 0.14}
+            pointerEvents="none"
+          />
           {/* Layer 1: Contrasting SVG Halo */}
           {item.isNewlyAdded ? (
             <motion.path
@@ -445,29 +378,47 @@ export const WireLayer = React.memo(function WireLayer({
               pointerEvents="none"
             />
           )}
-          {/* Endpoint terminal caps */}
+          {/* Endpoint terminal pin ferrules (colored collar + metallic pin core inserted into hole) */}
           {item.isNewlyAdded ? (
             <>
               <motion.circle
                 cx={item.p1.x}
                 cy={item.p1.y}
                 initial={{ r: 6.8, opacity: 0.45 }}
-                animate={{ r: 3.6, opacity: 1 }}
+                animate={{ r: 4.1, opacity: 1 }}
                 transition={{ ...SNAPPY_SPRING, delay: 0.14 }}
                 fill={item.wire.color}
                 stroke={item.haloStroke}
                 strokeWidth={1.2}
                 pointerEvents="none"
               />
+              <circle
+                cx={item.p1.x}
+                cy={item.p1.y}
+                r={1.75}
+                fill="#F1F5F9"
+                stroke="#475569"
+                strokeWidth={0.7}
+                pointerEvents="none"
+              />
               <motion.circle
                 cx={item.p2.x}
                 cy={item.p2.y}
                 initial={{ r: 6.8, opacity: 0.45 }}
-                animate={{ r: 3.6, opacity: 1 }}
+                animate={{ r: 4.1, opacity: 1 }}
                 transition={{ ...SNAPPY_SPRING, delay: 0.14 }}
                 fill={item.wire.color}
                 stroke={item.haloStroke}
                 strokeWidth={1.2}
+                pointerEvents="none"
+              />
+              <circle
+                cx={item.p2.x}
+                cy={item.p2.y}
+                r={1.75}
+                fill="#F1F5F9"
+                stroke="#475569"
+                strokeWidth={0.7}
                 pointerEvents="none"
               />
             </>
@@ -476,32 +427,87 @@ export const WireLayer = React.memo(function WireLayer({
               <circle
                 cx={item.p1.x}
                 cy={item.p1.y}
-                r={item.isSelected ? 5.6 : 3.6}
-                fill={item.isSelected ? "#FFFFFF" : item.wire.color}
+                r={item.isSelected ? 5.6 : 4.1}
+                fill={item.wire.color}
                 stroke={item.isSelected ? "#1A73E8" : item.haloStroke}
-                strokeWidth={item.isSelected ? 2 : 1.2}
+                strokeWidth={item.isSelected ? 1.8 : 1.2}
+                pointerEvents="none"
+              />
+              <circle
+                cx={item.p1.x}
+                cy={item.p1.y}
+                r={item.isSelected ? 2.2 : 1.75}
+                fill="#F1F5F9"
+                stroke="#475569"
+                strokeWidth={0.75}
                 pointerEvents="none"
               />
               <circle
                 cx={item.p2.x}
                 cy={item.p2.y}
-                r={item.isSelected ? 5.6 : 3.6}
-                fill={item.isSelected ? "#FFFFFF" : item.wire.color}
+                r={item.isSelected ? 5.6 : 4.1}
+                fill={item.wire.color}
                 stroke={item.isSelected ? "#1A73E8" : item.haloStroke}
-                strokeWidth={item.isSelected ? 2 : 1.2}
+                strokeWidth={item.isSelected ? 1.8 : 1.2}
+                pointerEvents="none"
+              />
+              <circle
+                cx={item.p2.x}
+                cy={item.p2.y}
+                r={item.isSelected ? 2.2 : 1.75}
+                fill="#F1F5F9"
+                stroke="#475569"
+                strokeWidth={0.75}
                 pointerEvents="none"
               />
             </>
           )}
-          {/* Wide invisible touch/click target */}
+          {/* Wide invisible touch/click target (kept compact at 13px so adjacent empty breadboard holes stay clear) */}
           <path
             d={item.pathD}
             fill="none"
             stroke="transparent"
-            strokeWidth={18}
+            strokeWidth={13}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+          {/* Draggable waypoint handles when wire is selected */}
+          {item.isSelected &&
+            (item.wire.waypoints ?? []).map((wp, wpIdx) => (
+              <g key={`wp-${item.wire.id}-${wpIdx}`}>
+                <circle
+                  cx={wp.x}
+                  cy={wp.y}
+                  r={4.6}
+                  fill="#FFFFFF"
+                  stroke="#1A73E8"
+                  strokeWidth={1.8}
+                  pointerEvents="none"
+                />
+                <circle
+                  cx={wp.x}
+                  cy={wp.y}
+                  r={10}
+                  fill="transparent"
+                  className="cursor-grab active:cursor-grabbing"
+                  data-wire-id={item.wire.id}
+                  data-wire-waypoint={wpIdx}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onWireWaypointPointerDown?.(item.wire.id, wpIdx, e);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onWireWaypointRemove?.(item.wire.id, wpIdx, e);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onWireWaypointRemove?.(item.wire.id, wpIdx, e);
+                  }}
+                />
+              </g>
+            ))}
           {/* Draggable endpoint handles to move/lengthen existing wire without duplicating */}
           <circle
             cx={item.p1.x}

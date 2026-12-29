@@ -248,8 +248,8 @@ export function createLogicAndDemoProject(): CircuitProject {
       {
         id: "wa-5",
         color: "#111827",
-        from: { kind: "hole", breadboardId: "bb-and", holeId: "tm2" },
-        to: { kind: "hole", breadboardId: "bb-and", holeId: "bm2" },
+        from: { kind: "hole", breadboardId: "bb-and", holeId: "tm4" },
+        to: { kind: "hole", breadboardId: "bb-and", holeId: "bm4" },
       },
       {
         id: "wa-6",

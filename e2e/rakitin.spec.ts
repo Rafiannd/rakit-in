@@ -145,4 +145,66 @@ test.describe("Rakit.in Core Desktop E2E", () => {
 
     expect(errors).toEqual([]);
   });
+
+  test("6. Wiring UX: occupied hole highlights green peers, manual waypoints & right-click cancel work cleanly", async ({
+    page,
+  }) => {
+    const errors = attachConsoleErrorGuard(page);
+    await page.goto("/?mode=sandbox");
+
+    const svg = page.locator("#rakit-circuit-svg");
+    await expect(svg).toBeVisible();
+
+    // Compute exact screen coordinates from SVG pan/zoom transform
+    const worldToScreen = async (wx: number, wy: number) => {
+      return page.evaluate(
+        ({ x, y }) => {
+          const svgEl = document.getElementById("rakit-circuit-svg")!;
+          const rect = svgEl.getBoundingClientRect();
+          const g = svgEl.querySelector("g[transform]")!;
+          const tf = g.getAttribute("transform") || "";
+          const m = /translate\(([-\d.]+),\s*([-\d.]+)\)\s*scale\(([-\d.]+)\)/.exec(tf);
+          const panX = m ? Number(m[1]) : 0;
+          const panY = m ? Number(m[2]) : 0;
+          const scale = m ? Number(m[3]) : 1;
+          return {
+            sx: rect.left + panX + x * scale,
+            sy: rect.top + panY + y * scale,
+          };
+        },
+        { x: wx, y: wy }
+      );
+    };
+
+    // 1. Click empty hole a22 (world x=288+32+21*16 = 656, y=128+4*16 = 192) to start Tap-to-Connect
+    const holeA22 = await worldToScreen(656, 192);
+    await page.mouse.click(holeA22.sx, holeA22.sy);
+    await expect(page.getByText(/Klik ruang kosong = belok/i)).toBeVisible();
+
+    // 2. Try finishing wire onto occupied hole tp2 (occupied by w-psu-pos):
+    //    must soft-reject, show green peer hole highlights, and keep pending wire alive!
+    const holeTp2 = await worldToScreen(336, 144);
+    await page.mouse.click(holeTp2.sx, holeTp2.sy);
+    await expect(
+      page.locator('[data-wire-feedback-notice="warning"]')
+    ).toBeVisible();
+    await expect(page.locator('[data-suggested-peer-holes="true"]')).toBeVisible();
+    await expect(page.getByText(/Klik ruang kosong = belok/i)).toBeVisible();
+
+    // 3. Click empty canvas space above breadboard (world x=656, y=84) to add a manual waypoint
+    const emptyAbove = await worldToScreen(656, 84);
+    await page.mouse.click(emptyAbove.sx, emptyAbove.sy);
+    await expect(page.getByText(/1 · Backspace hapus/i)).toBeVisible();
+
+    // 4. Backspace pops the waypoint without cancelling pending wire
+    await page.keyboard.press("Backspace");
+    await expect(page.getByText(/1 · Backspace hapus/i)).toBeHidden();
+    await expect(page.getByText(/Klik ruang kosong = belok/i)).toBeVisible();
+
+    // 5. Right-click cancels the pending wire cleanly
+    await page.mouse.click(emptyAbove.sx, emptyAbove.sy, { button: "right" });
+    await expect(page.getByText(/Klik ruang kosong = belok/i)).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
 });

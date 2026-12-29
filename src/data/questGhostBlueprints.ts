@@ -499,10 +499,10 @@ function createTwoInputIcGhostWires(): QuestGhostWireSpec[] {
     },
     {
       id: "ic2-gnd-bridge",
-      from: { kind: "hole", holeId: "tm2" },
-      to: { kind: "hole", holeId: "bm2" },
+      from: { kind: "hole", holeId: "tm4" },
+      to: { kind: "hole", holeId: "bm4" },
       color: "#111827",
-      label: "TM2 → BM2",
+      label: "TM4 → BM4",
     },
     {
       id: "ic2-vcc",
@@ -801,10 +801,10 @@ export const QUEST_GHOST_WIRES: Record<string, QuestGhostWireSpec[]> = {
     },
     {
       id: "q21-gnd-bridge",
-      from: { kind: "hole", holeId: "tm2" },
-      to: { kind: "hole", holeId: "bm2" },
+      from: { kind: "hole", holeId: "tm4" },
+      to: { kind: "hole", holeId: "bm4" },
       color: "#111827",
-      label: "TM2 → BM2",
+      label: "TM4 → BM4",
     },
     {
       id: "q21-vcc",

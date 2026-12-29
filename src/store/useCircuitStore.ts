@@ -8,6 +8,14 @@ import {
 } from "@/data/starterCircuit";
 import { simulateCircuit } from "@/engine/simulateCircuit";
 import { isBreadboardType, snapToGrid } from "@/lib/breadboardMath";
+import {
+  checkSameBreadboardStripWire,
+  findEmptyPeerHolesInSameStrip,
+  getOccupiedBreadboardHoles,
+  holeOccupancyKey,
+  isInstrumentProbeAnchor,
+  resolveSeatedBreadboardHole,
+} from "@/lib/breadboardOccupancy";
 import { findSmartComponentPlacement } from "@/lib/breadboardSeating";
 import { assignTidyWireLanes } from "@/lib/wireRouter";
 import {
@@ -31,7 +39,17 @@ import type {
   Wire,
   WireAnchor,
   WireRouteMode,
+  WireWaypoint,
 } from "@/types/circuit";
+
+export interface WireFeedbackNotice {
+  id: number;
+  tone: "info" | "warning";
+  message: string;
+  breadboardId?: string;
+  occupiedHoleId?: string;
+  suggestedHoleIds?: string[];
+}
 
 export const WIRE_COLOR_PALETTE = [
   { label: "Merah (+V)", hex: "#EF4444" },
@@ -119,6 +137,7 @@ export function cloneSnapshot(project: CircuitProject): HistorySnapshot {
       ...w,
       from: { ...w.from },
       to: { ...w.to },
+      ...(w.waypoints ? { waypoints: w.waypoints.map((pt) => ({ ...pt })) } : {}),
     })),
     notes: (project.notes ?? []).map((n) => ({ ...n })),
     ...(project.mcuCodes ? { mcuCodes: { ...project.mcuCodes } } : {}),
@@ -157,6 +176,8 @@ interface CircuitStoreState {
   selectedWireId: string | null;
   selectedNoteId: string | null;
   pendingWireStart: WireAnchor | null;
+  pendingWireWaypoints: WireWaypoint[];
+  wireFeedbackNotice: WireFeedbackNotice | null;
   selectedWireColor: string;
   lastAddedWireId: string | null;
   visualRotationAngles: Record<string, number>;
@@ -256,13 +277,29 @@ interface CircuitStoreState {
   removeWire: (id: string) => void;
 
   setSelectedWireColor: (color: string) => void;
-  startOrFinishTapWire: (anchor: WireAnchor) => void;
-  addWire: (from: WireAnchor, to: WireAnchor, color?: string) => void;
+  startOrFinishTapWire: (anchor: WireAnchor) => boolean;
+  addPendingWireWaypoint: (pt: WireWaypoint) => void;
+  popPendingWireWaypoint: () => void;
+  addWire: (
+    from: WireAnchor,
+    to: WireAnchor,
+    color?: string,
+    waypoints?: WireWaypoint[]
+  ) => boolean;
   moveWireEndpoint: (
     wireId: string,
     end: "from" | "to",
     newAnchor: WireAnchor
+  ) => boolean;
+  insertWireWaypoint: (wireId: string, index: number, pt: WireWaypoint) => void;
+  moveWireWaypoint: (
+    wireId: string,
+    index: number,
+    pt: WireWaypoint,
+    skipHistory?: boolean
   ) => void;
+  removeWireWaypoint: (wireId: string, index: number) => void;
+  dismissWireFeedbackNotice: () => void;
   setAvoProbeTarget: (
     avoCompId: string,
     probePin: "red" | "black",
@@ -270,7 +307,7 @@ interface CircuitStoreState {
   ) => void;
   updateWire: (
     id: string,
-    patch: Partial<Pick<Wire, "color" | "label" | "routeMode">>,
+    patch: Partial<Pick<Wire, "color" | "label" | "routeMode" | "waypoints">>,
     skipHistory?: boolean
   ) => void;
   cancelPendingWire: () => void;
@@ -384,6 +421,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     selectedWireId: null,
     selectedNoteId: null,
     pendingWireStart: null,
+    pendingWireWaypoints: [],
+    wireFeedbackNotice: null,
     selectedWireColor: "#3B82F6",
     lastAddedWireId: null,
     visualRotationAngles: {},
@@ -767,6 +806,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           ...w,
           from: { ...w.from },
           to: { ...w.to },
+          ...(w.waypoints ? { waypoints: w.waypoints.map((pt) => ({ ...pt })) } : {}),
         })),
         notes: previous.notes.map((n) => ({ ...n })),
         mcuCodes: previous.mcuCodes ? { ...previous.mcuCodes } : undefined,
@@ -832,6 +872,7 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           ...w,
           from: { ...w.from },
           to: { ...w.to },
+          ...(w.waypoints ? { waypoints: w.waypoints.map((pt) => ({ ...pt })) } : {}),
         })),
         notes: nextSnap.notes.map((n) => ({ ...n })),
         mcuCodes: nextSnap.mcuCodes ? { ...nextSnap.mcuCodes } : undefined,
@@ -1286,28 +1327,155 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
 
     startOrFinishTapWire: (anchor) => {
       const state = get();
+      const curr = state.project;
+
+      const checkHoleAllowed = (targetAnchor: WireAnchor, probeExempt: boolean) => {
+        if (probeExempt) return true;
+        const resolvedHole = resolveSeatedBreadboardHole(
+          targetAnchor,
+          curr.components
+        );
+        if (!resolvedHole) return true;
+        const occupied = getOccupiedBreadboardHoles(curr.components, curr.wires);
+        const occ = occupied.get(
+          holeOccupancyKey(resolvedHole.breadboardId, resolvedHole.holeId)
+        );
+        if (!occ) return true;
+        const bb = curr.components.find((c) => c.id === resolvedHole.breadboardId);
+        const suggested = bb
+          ? findEmptyPeerHolesInSameStrip(bb, resolvedHole.holeId, occupied)
+          : [];
+        const hintList =
+          suggested.length > 0
+            ? ` Pilih lubang kosong yang disorot hijau di jalur yang sama (${suggested
+                .slice(0, 3)
+                .map((h) => h.toUpperCase())
+                .join(", ")}).`
+            : " Semua lubang di jalur tersebut sedang terpakai.";
+        set({
+          wireFeedbackNotice: {
+            id: Date.now(),
+            tone: "warning",
+            message: `Lubang ${resolvedHole.holeId.toUpperCase()} sudah terisi (${occ.label}).${hintList}`,
+            breadboardId: resolvedHole.breadboardId,
+            occupiedHoleId: resolvedHole.holeId,
+            suggestedHoleIds: suggested,
+          },
+        });
+        return false;
+      };
+
       if (!state.pendingWireStart) {
+        const probeExempt = isInstrumentProbeAnchor(anchor, curr.components);
+        if (!checkHoleAllowed(anchor, probeExempt)) {
+          return false;
+        }
         set({
           pendingWireStart: anchor,
+          pendingWireWaypoints: [],
+          wireFeedbackNotice: null,
           selectedComponentId: null,
           selectedWireId: null,
         });
-        return;
+        return true;
       }
 
       if (sameAnchor(state.pendingWireStart, anchor)) {
-        set({ pendingWireStart: null });
-        return;
+        set({ pendingWireStart: null, pendingWireWaypoints: [] });
+        return false;
       }
 
-      state.addWire(state.pendingWireStart, anchor);
-      set({ pendingWireStart: null });
+      const probeExempt =
+        isInstrumentProbeAnchor(state.pendingWireStart, curr.components) ||
+        isInstrumentProbeAnchor(anchor, curr.components);
+      if (!checkHoleAllowed(anchor, probeExempt)) {
+        // Keep pendingWireStart & waypoints alive so student can immediately tap one of the green peer holes!
+        return false;
+      }
+
+      const added = state.addWire(
+        state.pendingWireStart,
+        anchor,
+        undefined,
+        state.pendingWireWaypoints
+      );
+      if (added) {
+        set({ pendingWireStart: null, pendingWireWaypoints: [] });
+      }
+      return added;
     },
 
-    addWire: (from, to, color) => {
-      if (sameAnchor(from, to)) return;
+    addPendingWireWaypoint: (pt) => {
+      const state = get();
+      if (!state.pendingWireStart) return;
+      if (state.pendingWireWaypoints.length >= 24) return;
+      const rounded = { x: Math.round(pt.x), y: Math.round(pt.y) };
+      const last = state.pendingWireWaypoints[state.pendingWireWaypoints.length - 1];
+      if (last && Math.hypot(last.x - rounded.x, last.y - rounded.y) < 6) {
+        return;
+      }
+      set({
+        pendingWireWaypoints: [...state.pendingWireWaypoints, rounded],
+      });
+    },
+
+    popPendingWireWaypoint: () => {
+      const state = get();
+      if (!state.pendingWireStart) return;
+      if (state.pendingWireWaypoints.length > 0) {
+        set({
+          pendingWireWaypoints: state.pendingWireWaypoints.slice(0, -1),
+        });
+      } else {
+        set({ pendingWireStart: null, pendingWireWaypoints: [] });
+      }
+    },
+
+    addWire: (from, to, color, waypoints) => {
+      if (sameAnchor(from, to)) return false;
       const state = get();
       const curr = state.project;
+
+      const isProbe =
+        isInstrumentProbeAnchor(from, curr.components) ||
+        isInstrumentProbeAnchor(to, curr.components);
+
+      if (!isProbe) {
+        const occupied = getOccupiedBreadboardHoles(curr.components, curr.wires);
+        for (const end of [from, to]) {
+          const resolvedHole = resolveSeatedBreadboardHole(end, curr.components);
+          if (!resolvedHole) continue;
+          const occ = occupied.get(
+            holeOccupancyKey(resolvedHole.breadboardId, resolvedHole.holeId)
+          );
+          if (occ) {
+            const bb = curr.components.find(
+              (c) => c.id === resolvedHole.breadboardId
+            );
+            const suggested = bb
+              ? findEmptyPeerHolesInSameStrip(bb, resolvedHole.holeId, occupied)
+              : [];
+            const hintList =
+              suggested.length > 0
+                ? ` Pilih lubang kosong yang disorot hijau di jalur yang sama (${suggested
+                    .slice(0, 3)
+                    .map((h) => h.toUpperCase())
+                    .join(", ")}).`
+                : " Semua lubang di jalur tersebut sedang terpakai.";
+            set({
+              wireFeedbackNotice: {
+                id: Date.now(),
+                tone: "warning",
+                message: `Lubang ${resolvedHole.holeId.toUpperCase()} sudah terisi (${occ.label}).${hintList}`,
+                breadboardId: resolvedHole.breadboardId,
+                occupiedHoleId: resolvedHole.holeId,
+                suggestedHoleIds: suggested,
+              },
+            });
+            return false;
+          }
+        }
+      }
 
       // Auto-pick smart color if drawing from AVO PROBE, DC Supply, or Breadboard Power Rails
       let wireColor = color ?? state.selectedWireColor;
@@ -1373,11 +1541,19 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         }
       }
 
+      const cleanWaypoints =
+        waypoints && waypoints.length > 0
+          ? waypoints
+              .slice(0, 24)
+              .map((pt) => ({ x: Math.round(pt.x), y: Math.round(pt.y) }))
+          : undefined;
+
       const newWire: Wire = {
         id: `wire-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         from,
         to,
         color: wireColor,
+        ...(cleanWaypoints ? { waypoints: cleanWaypoints } : {}),
       };
       // Each multimeter probe jack (red/black) or oscilloscope probe jack (ch1/ch2) supports 1 active probe lead at a time
       const isAvoAnchor = (a: WireAnchor) => {
@@ -1397,6 +1573,11 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         }
         return true;
       });
+
+      const sameStrip = !isProbe
+        ? checkSameBreadboardStripWire(from, to, curr.components)
+        : { redundant: false };
+
       commitProject(
         {
           ...curr,
@@ -1408,8 +1589,17 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           selectedComponentId: null,
           selectedComponentIds: [],
           lastAddedWireId: newWire.id,
+          wireFeedbackNotice:
+            sameStrip.redundant && sameStrip.message
+              ? {
+                  id: Date.now(),
+                  tone: "info",
+                  message: sameStrip.message,
+                }
+              : null,
         }
       );
+      return true;
     },
 
     setAvoProbeTarget: (avoCompId, probePin, target) => {
@@ -1487,12 +1677,56 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
     moveWireEndpoint: (wireId, end, newAnchor) => {
       const curr = get().project;
       const wire = curr.wires.find((w) => w.id === wireId);
-      if (!wire) return;
+      if (!wire) return false;
       const otherAnchor = end === "from" ? wire.to : wire.from;
       const currentAnchor = end === "from" ? wire.from : wire.to;
       if (sameAnchor(newAnchor, otherAnchor) || sameAnchor(newAnchor, currentAnchor)) {
-        return;
+        return false;
       }
+
+      const isProbe =
+        isInstrumentProbeAnchor(otherAnchor, curr.components) ||
+        isInstrumentProbeAnchor(newAnchor, curr.components);
+
+      if (!isProbe && newAnchor.kind === "hole") {
+        const occupied = getOccupiedBreadboardHoles(curr.components, curr.wires, {
+          ignoreWireId: wireId,
+        });
+        const occ = occupied.get(
+          holeOccupancyKey(newAnchor.breadboardId, newAnchor.holeId)
+        );
+        if (occ) {
+          const bb = curr.components.find((c) => c.id === newAnchor.breadboardId);
+          const suggested = bb
+            ? findEmptyPeerHolesInSameStrip(bb, newAnchor.holeId, occupied)
+            : [];
+          const hintList =
+            suggested.length > 0
+              ? ` Pilih lubang kosong yang disorot hijau di jalur yang sama (${suggested
+                  .slice(0, 3)
+                  .map((h) => h.toUpperCase())
+                  .join(", ")}).`
+              : "";
+          set({
+            wireFeedbackNotice: {
+              id: Date.now(),
+              tone: "warning",
+              message: `Lubang ${newAnchor.holeId.toUpperCase()} sudah terisi (${occ.label}).${hintList}`,
+              breadboardId: newAnchor.breadboardId,
+              occupiedHoleId: newAnchor.holeId,
+              suggestedHoleIds: suggested,
+            },
+          });
+          return false;
+        }
+      }
+
+      const nextFrom = end === "from" ? newAnchor : wire.from;
+      const nextTo = end === "to" ? newAnchor : wire.to;
+      const sameStrip = !isProbe
+        ? checkSameBreadboardStripWire(nextFrom, nextTo, curr.components)
+        : { redundant: false };
+
       const nextWires = curr.wires.map((w) =>
         w.id === wireId
           ? {
@@ -1513,11 +1747,99 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           selectedComponentIds: [],
           selectedNoteId: null,
           pendingWireStart: null,
+          pendingWireWaypoints: [],
+          wireFeedbackNotice:
+            sameStrip.redundant && sameStrip.message
+              ? {
+                  id: Date.now(),
+                  tone: "info",
+                  message: sameStrip.message,
+                }
+              : null,
+        }
+      );
+      return true;
+    },
+
+    insertWireWaypoint: (wireId, index, pt) => {
+      const curr = get().project;
+      const wire = curr.wires.find((w) => w.id === wireId);
+      if (!wire) return;
+      const existing = wire.waypoints ?? [];
+      if (existing.length >= 24) return;
+      const clampedIdx = Math.max(0, Math.min(existing.length, index));
+      const nextWaypoints = [
+        ...existing.slice(0, clampedIdx),
+        { x: Math.round(pt.x), y: Math.round(pt.y) },
+        ...existing.slice(clampedIdx),
+      ];
+      const nextWires = curr.wires.map((w) =>
+        w.id === wireId ? { ...w, waypoints: nextWaypoints } : w
+      );
+      commitProject(
+        {
+          ...curr,
+          wires: nextWires,
+          updatedAt: Date.now(),
+        },
+        {
+          selectedWireId: wireId,
+          selectedComponentId: null,
+          selectedComponentIds: [],
         }
       );
     },
 
-    cancelPendingWire: () => set({ pendingWireStart: null }),
+    moveWireWaypoint: (wireId, index, pt, skipHistory = false) => {
+      const curr = get().project;
+      const wire = curr.wires.find((w) => w.id === wireId);
+      if (!wire || !wire.waypoints || index < 0 || index >= wire.waypoints.length) {
+        return;
+      }
+      const rounded = { x: Math.round(pt.x), y: Math.round(pt.y) };
+      const nextWaypoints = wire.waypoints.map((wp, idx) =>
+        idx === index ? rounded : { ...wp }
+      );
+      const nextWires = curr.wires.map((w) =>
+        w.id === wireId ? { ...w, waypoints: nextWaypoints } : w
+      );
+      commitProject(
+        {
+          ...curr,
+          wires: nextWires,
+          updatedAt: Date.now(),
+        },
+        {},
+        skipHistory
+      );
+    },
+
+    removeWireWaypoint: (wireId, index) => {
+      const curr = get().project;
+      const wire = curr.wires.find((w) => w.id === wireId);
+      if (!wire || !wire.waypoints || index < 0 || index >= wire.waypoints.length) {
+        return;
+      }
+      const nextWaypoints = wire.waypoints.filter((_, idx) => idx !== index);
+      const nextWires = curr.wires.map((w) =>
+        w.id === wireId
+          ? {
+              ...w,
+              waypoints: nextWaypoints.length > 0 ? nextWaypoints : undefined,
+            }
+          : w
+      );
+      commitProject({
+        ...curr,
+        wires: nextWires,
+        updatedAt: Date.now(),
+      });
+    },
+
+    dismissWireFeedbackNotice: () => set({ wireFeedbackNotice: null }),
+
+    cancelPendingWire: () =>
+      set({ pendingWireStart: null, pendingWireWaypoints: [] }),
 
     setAvometerMode: (mode, avoCompId) => {
       const state = get();
@@ -1838,6 +2160,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         selectedComponentIds: [],
         selectedWireId: null,
         pendingWireStart: null,
+        pendingWireWaypoints: [],
+        wireFeedbackNotice: null,
         lastAddedWireId: null,
         visualRotationAngles: {},
       });
@@ -1850,6 +2174,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         selectedComponentIds: [],
         selectedWireId: null,
         pendingWireStart: null,
+        pendingWireWaypoints: [],
+        wireFeedbackNotice: null,
         lastAddedWireId: null,
         visualRotationAngles: {},
         masterPowerOn: true,
@@ -1863,6 +2189,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
         selectedComponentIds: [],
         selectedWireId: null,
         pendingWireStart: null,
+        pendingWireWaypoints: [],
+        wireFeedbackNotice: null,
         lastAddedWireId: null,
         visualRotationAngles: {},
         masterPowerOn: true,
@@ -1885,6 +2213,8 @@ export const useCircuitStore = create<CircuitStoreState>((set, get) => {
           selectedWireId: null,
           selectedNoteId: null,
           pendingWireStart: null,
+          pendingWireWaypoints: [],
+          wireFeedbackNotice: null,
           lastAddedWireId: null,
           visualRotationAngles: {},
         }

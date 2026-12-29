@@ -126,6 +126,11 @@ export type WireAnchor =
 
 export type WireRouteMode = "curved" | "orthogonal";
 
+export interface WireWaypoint {
+  x: number;
+  y: number;
+}
+
 export interface Wire {
   id: string;
   from: WireAnchor;
@@ -134,6 +139,8 @@ export interface Wire {
   label?: string;
   routeMode?: WireRouteMode;
   tidyLane?: number;
+  /** Optional user-placed bend points in canvas world coordinates */
+  waypoints?: WireWaypoint[];
 }
 
 export type NoteColor = "yellow" | "blue" | "green" | "red";
