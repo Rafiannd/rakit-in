@@ -933,11 +933,41 @@ export const ComponentSvg = React.memo(function ComponentSvg({
             {/* Left U-notch */}
             <path d="M8 34A6 6 0 0 1 8 46Z" fill="#0F172A" stroke="#475569" strokeWidth={0.8} />
             {/* Pin 1 dot indicator at bottom-left */}
-            <circle cx={16} cy={50} r={2.5} fill="#94A3B8" />
-            <text x={66} y={39} textAnchor="middle" fontSize={10} fontFamily="monospace" fontWeight="bold" fill="#F8FAFC">
+            <circle cx={12} cy={49.5} r={1.6} fill="#94A3B8" />
+            {/* Top row pin numbers: 14 (VCC) .. 8 */}
+            {[14, 13, 12, 11, 10, 9, 8].map((pinNum, idx) => (
+              <text
+                key={`t-${pinNum}`}
+                x={16 + idx * 16}
+                y={29}
+                textAnchor="middle"
+                fontSize={5.5}
+                fontFamily="monospace"
+                fontWeight={pinNum === 14 ? "bold" : "normal"}
+                fill={pinNum === 14 ? "#FCA5A5" : "#94A3B8"}
+              >
+                {pinNum}
+              </text>
+            ))}
+            {/* Bottom row pin numbers: 1 .. 7 (GND) */}
+            {[1, 2, 3, 4, 5, 6, 7].map((pinNum, idx) => (
+              <text
+                key={`b-${pinNum}`}
+                x={16 + idx * 16}
+                y={55}
+                textAnchor="middle"
+                fontSize={5.5}
+                fontFamily="monospace"
+                fontWeight={pinNum === 7 ? "bold" : "normal"}
+                fill={pinNum === 7 ? "#7DD3FC" : "#94A3B8"}
+              >
+                {pinNum}
+              </text>
+            ))}
+            <text x={66} y={39.5} textAnchor="middle" fontSize={9} fontFamily="monospace" fontWeight="bold" fill="#F8FAFC">
               {gateLabel}
             </text>
-            <text x={66} y={50} textAnchor="middle" fontSize={7.5} fill={powered ? "#4ADE80" : "#FBBF24"}>
+            <text x={66} y={47.5} textAnchor="middle" fontSize={6.8} fill={powered ? "#4ADE80" : "#FBBF24"}>
               {powered ? "VCC OK" : "Cek Pin 14/7"}
             </text>
           </g>
